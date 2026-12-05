@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>قارئ الكتب</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Readex+Pro:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<style>
+:root{
+  --bg:#f3f1ec; --panel:#fbfaf7; --ink:#23262b; --muted:#6b6f76; --line:#ddd9cf;
+  --accent:#1f5f5b; --accent-ink:#fff; --hl:#d6ece8; --warn:#9a3b2e;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#15181b; --panel:#1d2124; --ink:#e7e5df; --muted:#9a9da3; --line:#2f3438;
+    --accent:#6cc4bb; --accent-ink:#0f1b1a; --hl:#23403d; --warn:#e58d7d; --muted:#9a9da3; }
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:'Readex Pro',system-ui,sans-serif;min-height:100vh;padding-bottom:150px}
+.wrap{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:1.25rem;margin:8px 0 14px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=text]{flex:1;min-width:180px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;direction:ltr;text-align:left}
+button,select{font:inherit;color:var(--ink)}
+button{padding:9px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+button:focus-visible,input:focus-visible,select:focus-visible,.chunk:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%}
+.msg{margin-top:10px;font-size:.9rem;color:var(--muted)}
+.msg.err{color:var(--warn)}
+#recent button{display:block;width:100%;text-align:right;margin-top:6px}
+#recent small{color:var(--muted);display:block}
+#bookTitle{font-size:1.05rem;font-weight:600;margin:0 0 4px}
+#reader{font-family:'Amiri','Traditional Arabic',serif;line-height:2.2}
+.chunk{padding:6px 10px;border-radius:8px;cursor:pointer;margin:2px 0}
+.chunk.past{opacity:.55}
+.chunk.cur{background:var(--hl);outline:1px solid var(--accent)}
+.chunk.mark::after{content:" 🔖"}
+.dock{position:fixed;inset:auto 0 0 0;background:var(--panel);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px))}
+.dock .in{max-width:760px;margin:0 auto}
+.dock input[type=range]{width:100%}
+.ctl{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;margin-top:6px}
+.ctl label{font-size:.85rem;color:var(--muted);display:flex;gap:6px;align-items:center}
+.pos{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted)}
+.marks button{margin:4px 0 0 4px;padding:5px 10px;font-size:.85rem}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>قارئ الكتب من أرشيف</h1>
+
+  <div class="box">
+    <div class="row">
+      <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="رابط الكتاب">
+      <button class="primary" id="load">افتح الكتاب</button>
+    </div>
+    <div class="msg" id="msg">يشتغل على الكتب المفتوحة فقط، مش المُعارة.</div>
+    <div id="recent"></div>
+  </div>
+
+  <div class="box hide" id="bookBox">
+    <p id="bookTitle"></p>
+    <div class="row">
+      <label class="msg" style="margin:0">حجم الخط
+        <select id="fs"><option value="1.1">صغير</option><option value="1.35" selected>متوسط</option><option value="1.7">كبير</option><option value="2.1">كبير جداً</option></select>
+      </label>
+      <button id="mark">🔖 علّم هالمكان</button>
+    </div>
+    <div class="marks" id="marks"></div>
+  </div>
+
+  <div class="box hide" id="readerBox"><div id="reader"></div></div>
+</div>
+
+<div class="dock hide" id="dock">
+  <div class="in">
+    <input type="range" id="seek" min="0" max="0" value="0" aria-label="الموضع في الكتاب">
+    <div class="pos"><span id="posTxt"></span><span id="pct"></span></div>
+    <div class="ctl">
+      <button id="prev" aria-label="السابق">⏮</button>
+      <button class="primary" id="play">▶ اقرأ</button>
+      <button id="next" aria-label="التالي">⏭</button>
+    </div>
+    <div class="ctl">
+      <label>الصوت <select id="voice"></select></label>
+      <label>السرعة <input type="range" id="rate" min="0.6" max="1.6" step="0.1" value="1" style="width:110px"></label>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ===== إعدادات Supabase (اختياري: بدونها بيحفظ على الجهاز بس) ===== */
+const SUPABASE_URL = "https://ivzhcfbvyrzikkptavus.supabase.co";
+const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
+const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+
+const $ = id => document.getElementById(id);
+const state = { id:null, title:"", chunks:[], idx:0, playing:false, marks:[], token:0, voices:[] };
+const LS = "abr:";
+
+function say(t, err){ const m=$("msg"); m.textContent=t; m.className="msg"+(err?" err":""); }
+
+/* ===== استخراج المعرّف من الرابط ===== */
+function parseId(s){
+  s = s.trim();
+  const m = s.match(/archive\.org\/(?:details|download|stream|embed)\/([^\/?#\s]+)/i);
+  if (m) return decodeURIComponent(m[1]);
+  if (/^[\w.\-]+$/.test(s)) return s;
+  return null;
+}
+
+/* ===== جلب النص ===== */
+async function fetchBook(id){
+  const metaRes = await fetch("https://archive.org/metadata/"+encodeURIComponent(id));
+  if (!metaRes.ok) throw new Error("ما قدرت أوصل لبيانات الكتاب.");
+  const meta = await metaRes.json();
+  if (!meta.files) throw new Error("الكتاب مش موجود أو الرابط غلط.");
+  const f = meta.files.find(x => x.format === "DjVuTXT") || meta.files.find(x => /_djvu\.txt$/i.test(x.name));
+  if (!f) throw new Error("ما في نص جاهز لهالكتاب. غالباً هو مُعار أو بدون OCR.");
+  const title = (meta.metadata && (Array.isArray(meta.metadata.title)?meta.metadata.title[0]:meta.metadata.title)) || id;
+  const txtRes = await fetch("https://archive.org/download/"+encodeURIComponent(id)+"/"+f.name.split("/").map(encodeURIComponent).join("/"));
+  if (!txtRes.ok) throw new Error("النص مش متاح للقراءة المفتوحة (الكتاب غالباً مُعار).");
+  return { title, text: await txtRes.text() };
+}
+
+/* ===== تنظيف مجاني + تقطيع ===== */
+function chunkText(raw){
+  let t = raw.replace(/\r/g,"").replace(/\f/g,"\n\n")
+    .replace(/[\u200B-\u200F\u202A-\u202E]/g,"")
+    .replace(/ـ+/g,"");                       // التطويل
+  const paras = t.split(/\n\s*\n/).map(p => p
+      .split("\n").map(l=>l.trim()).filter(l => l && !/^[\d٠-٩\s\-–—.]+$/.test(l)) // أسطر أرقام الصفحات
+      .join(" ").replace(/\s{2,}/g," ").trim())
+    .filter(p => p.length > 1);
+  const out = [], MAX = 320;
+  for (const p of paras){
+    if (p.length <= MAX){ out.push(p); continue; }
+    const sents = p.split(/(?<=[.!؟?۔؛:])\s+/);
+    let cur = "";
+    for (let s of sents){
+      while (s.length > MAX){                  // جملة طويلة جداً: قصّها عند مسافة
+        let cut = s.lastIndexOf(" ", MAX); if (cut < 60) cut = MAX;
+        if (cur){ out.push(cur); cur=""; }
+        out.push(s.slice(0,cut).trim()); s = s.slice(cut).trim();
+      }
+      if ((cur+" "+s).trim().length > MAX){ if (cur) out.push(cur); cur = s; }
+      else cur = (cur+" "+s).trim();
+    }
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
+/* ===== العرض ===== */
+function render(){
+  const R = $("reader"), c = state.chunks, i = state.idx;
+  const from = Math.max(0, i-3), to = Math.min(c.length, i+14);
+  R.innerHTML = "";
+  for (let k=from; k<to; k++){
+    const d = document.createElement("div");
+    d.className = "chunk" + (k<i?" past":"") + (k===i?" cur":"") + (state.marks.includes(k)?" mark":"");
+    d.textContent = c[k]; d.tabIndex = 0;
+    d.onclick = () => go(k, state.playing);
+    d.onkeydown = e => { if (e.key==="Enter") go(k, true); };
+    R.appendChild(d);
+  }
+  $("seek").max = Math.max(0, c.length-1); $("seek").value = i;
+  $("posTxt").textContent = "مقطع " + (i+1) + " من " + c.length;
+  $("pct").textContent = Math.round(((i+1)/c.length)*100) + "%";
+  $("reader").style.fontSize = $("fs").value + "rem";
+  const cur = R.querySelector(".cur"); if (cur) cur.scrollIntoView({block:"center", behavior:"smooth"});
+  renderMarks();
+}
+function renderMarks(){
+  const M = $("marks"); M.innerHTML = "";
+  state.marks.slice().sort((a,b)=>a-b).forEach(k=>{
+    const b = document.createElement("button");
+    b.textContent = "🔖 " + (k+1) + " (" + Math.round(k/state.chunks.length*100) + "%)";
+    b.onclick = () => go(k, false);
+    b.oncontextmenu = e => { e.preventDefault(); state.marks = state.marks.filter(x=>x!==k); saveSoon(true); render(); };
+    b.title = "اضغط للانتقال، ضغطة مطوّلة/يمين لحذف العلامة";
+    M.appendChild(b);
+  });
+}
+
+/* ===== القراءة الصوتية ===== */
+function loadVoices(){
+  const all = speechSynthesis.getVoices();
+  const ar = all.filter(v => /^ar([-_]|$)/i.test(v.lang) || /arab|عرب/i.test(v.name));
+  state.voices = ar.length ? ar : all;
+  const S = $("voice"), prev = S.value; S.innerHTML = "";
+  state.voices.forEach((v,i)=>{ const o=document.createElement("option"); o.value=i; o.textContent=v.name+" ("+v.lang+")"; S.appendChild(o); });
+  if (prev) S.value = prev;
+  if (ar.length) { if ($("msg").textContent.startsWith("ما لقيت صوت")) say("لقيت " + ar.length + " صوت عربي."); }
+  else if (all.length) say("ما لقيت صوت عربي بجهازك (الأصوات المتاحة: " + all.length + "). جرّب متصفح ثاني أو نزّل صوت عربي من إعدادات الجهاز.", true);
+  else say("المتصفح ما رجّع أي أصوات. إذا كنتِ على بريف، خففي حماية Shields لهالموقع وأعيدي تحميل الصفحة.", true);
+}
+if ("speechSynthesis" in window){ loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+else say("متصفحك ما بيدعم القراءة الصوتية.", true);
+
+function speak(){
+  speechSynthesis.cancel();
+  const my = ++state.token;
+  const u = new SpeechSynthesisUtterance(state.chunks[state.idx]);
+  const v = state.voices[+$("voice").value]; if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
+  u.rate = +$("rate").value;
+  u.onend = () => { if (my!==state.token || !state.playing) return;
+    if (state.idx < state.chunks.length-1){ state.idx++; render(); saveSoon(); speak(); }
+    else stop(); };
+  u.onerror = e => { if (my===state.token && e.error!=="interrupted" && e.error!=="canceled"){ say("تعذّرت القراءة: "+e.error, true); stop(); } };
+  speechSynthesis.speak(u);
+}
+function play(){ state.playing = true; $("play").textContent="⏸ إيقاف"; speak(); }
+function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; }
+function go(k, resume){
+  k = Math.max(0, Math.min(state.chunks.length-1, k));
+  const was = resume; if (state.playing) { state.token++; speechSynthesis.cancel(); }
+  state.idx = k; render(); saveSoon();
+  if (was) play();
+}
+
+/* ===== الحفظ ===== */
+let timer;
+function saveSoon(now){
+  if (!state.id) return;
+  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, marks:state.marks, title:state.title, t:Date.now()}));
+  if (!sb) return;
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:state.idx, total_chunks:state.chunks.length, bookmarks:state.marks, updated_at:new Date().toISOString() });
+    if (error) console.warn("Supabase:", error.message);
+  }, now?0:1500);
+}
+async function loadProgress(id){
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(LS+id)); } catch(e){}
+  if (sb){
+    const { data } = await sb.from("book_progress").select("*").eq("book_id", id).maybeSingle();
+    if (data) p = { idx:data.chunk_index, marks:data.bookmarks||[] };
+  }
+  return p;
+}
+async function loadRecent(){
+  const R = $("recent"); R.innerHTML = "";
+  let items = [];
+  if (sb){
+    const { data } = await sb.from("book_progress").select("book_id,title,chunk_index,total_chunks").order("updated_at",{ascending:false}).limit(8);
+    items = (data||[]).map(d=>({id:d.book_id,title:d.title,pct:d.total_chunks?Math.round(d.chunk_index/d.total_chunks*100):0}));
+  } else {
+    for (let i=0;i<localStorage.length;i++){ const k=localStorage.key(i);
+      if (k.startsWith(LS)){ try{ const p=JSON.parse(localStorage.getItem(k)); items.push({id:k.slice(LS.length),title:p.title,t:p.t}); }catch(e){} } }
+    items.sort((a,b)=>(b.t||0)-(a.t||0)); items = items.slice(0,8);
+  }
+  items.forEach(it=>{
+    const b = document.createElement("button");
+    b.innerHTML = ""; b.append(it.title||it.id);
+    if (it.pct!=null){ const s=document.createElement("small"); s.textContent="وصلت "+it.pct+"%"; b.appendChild(s); }
+    b.onclick = () => { $("url").value = it.id; openBook(); };
+    R.appendChild(b);
+  });
+}
+
+/* ===== فتح كتاب ===== */
+async function openBook(){
+  const id = parseId($("url").value);
+  if (!id){ say("الرابط مش مفهوم. الصق رابط صفحة الكتاب من archive.org.", true); return; }
+  stop(); $("load").disabled = true; say("عم أجيب الكتاب...");
+  try{
+    const { title, text } = await fetchBook(id);
+    const chunks = chunkText(text);
+    if (chunks.length < 3) throw new Error("النص فاضي تقريباً. الكتاب ممكن يكون صور بدون OCR.");
+    Object.assign(state, { id, title, chunks, idx:0, marks:[] });
+    const p = await loadProgress(id);
+    if (p){ state.idx = Math.min(p.idx||0, chunks.length-1); state.marks = p.marks||[]; }
+    $("bookTitle").textContent = title;
+    ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
+    say("جاهز: " + chunks.length + " مقطع." + (p ? " كملت من وين وقفت." : ""));
+    render(); saveSoon(true); loadRecent();
+  }catch(e){
+    const cors = e instanceof TypeError;
+    say(cors ? "المتصفح منع الطلب من أرشيف (CORS). بنضيف Edge Function في Supabase لحل هالمشكلة." : e.message, true);
+  }finally{ $("load").disabled = false; }
+}
+
+$("load").onclick = openBook;
+$("url").onkeydown = e => { if (e.key==="Enter") openBook(); };
+$("play").onclick = () => state.playing ? stop() : play();
+$("prev").onclick = () => go(state.idx-1, state.playing);
+$("next").onclick = () => go(state.idx+1, state.playing);
+$("seek").onchange = e => go(+e.target.value, state.playing);
+$("fs").onchange = () => { $("reader").style.fontSize = $("fs").value+"rem"; };
+$("rate").onchange = () => { if (state.playing) speak(); };
+$("voice").onchange = () => { if (state.playing) speak(); };
+$("mark").onclick = () => { if (!state.marks.includes(state.idx)) state.marks.push(state.idx); saveSoon(true); render(); };
+window.addEventListener("beforeunload", () => saveSoon(true));
+loadRecent();
+</script>
+</body>
+</html>

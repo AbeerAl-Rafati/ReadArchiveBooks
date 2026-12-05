@@ -195,11 +195,11 @@ function loadVoices(){
   const ar = all.filter(v => /^ar([-_]|$)/i.test(v.lang) || /arab|عرب/i.test(v.name));
   state.voices = ar.length ? ar : all;
   const S = $("voice"), prev = S.value; S.innerHTML = "";
+  const auto = document.createElement("option"); auto.value = -1; auto.textContent = "تلقائي (النظام بيختار صوت عربي)"; S.appendChild(auto);
   state.voices.forEach((v,i)=>{ const o=document.createElement("option"); o.value=i; o.textContent=v.name+" ("+v.lang+")"; S.appendChild(o); });
-  if (prev) S.value = prev;
-  if (ar.length) { if ($("msg").textContent.startsWith("ما لقيت صوت")) say("لقيت " + ar.length + " صوت عربي."); }
-  else if (all.length) say("ما لقيت صوت عربي بجهازك (الأصوات المتاحة: " + all.length + "). جرّب متصفح ثاني أو نزّل صوت عربي من إعدادات الجهاز.", true);
-  else say("المتصفح ما رجّع أي أصوات. إذا كنتِ على بريف، خففي حماية Shields لهالموقع وأعيدي تحميل الصفحة.", true);
+  if (prev !== "") S.value = prev; else S.value = ar.length ? 0 : -1;
+  if (ar.length) { if ($("msg").textContent.startsWith("ما ظهر")) say("لقيت " + ar.length + " صوت عربي."); }
+  else say("ما ظهر صوت عربي بالقائمة، فاخترت الوضع التلقائي: بيطلب من النظام صوت عربي مباشرة. اضغطي اقرأ وجرّبي.", true);
 }
 if ("speechSynthesis" in window){ loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 else say("متصفحك ما بيدعم القراءة الصوتية.", true);
@@ -208,7 +208,8 @@ function speak(){
   speechSynthesis.cancel();
   const my = ++state.token;
   const u = new SpeechSynthesisUtterance(state.chunks[state.idx]);
-  const v = state.voices[+$("voice").value]; if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
+  const vi = +$("voice").value, v = vi >= 0 ? state.voices[vi] : null;
+  if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
   u.rate = +$("rate").value;
   u.onend = () => { if (my!==state.token || !state.playing) return;
     if (state.idx < state.chunks.length-1){ state.idx++; render(); saveSoon(); speak(); }

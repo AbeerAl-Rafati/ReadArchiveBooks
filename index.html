@@ -33,7 +33,10 @@ button:disabled{opacity:.5;cursor:default}
 select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%}
 .msg{margin-top:10px;font-size:.9rem;color:var(--muted)}
 .msg.err{color:var(--warn)}
-#recent button{display:block;width:100%;text-align:right;margin-top:6px}
+#recent .item{display:flex;gap:6px;margin-top:6px}
+#recent .item .open{flex:1;text-align:right}
+#recent .item button:not(.open){padding:6px 10px;font-size:.85rem}
+#recent .toggleArch{margin-top:8px;font-size:.85rem}
 #recent small{color:var(--muted);display:block}
 #bookTitle{font-size:1.05rem;font-weight:600;margin:0 0 4px}
 #reader{font-family:'Amiri','Traditional Arabic',serif;line-height:2.2}
@@ -79,7 +82,6 @@ select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var
       <button id="tocBtn">📑 الفهرس</button>
       <button id="mark">🔖 علّم هالمكان</button>
       <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
-      <label class="msg" style="margin:0"><input type="checkbox" id="useImg"> 🖼 اقرأ من صور الصفحات (Gemini)</label>
       <button id="imgNow">🖼 هالصفحة من الصورة</button>
     </div>
     <div class="marks" id="marks"></div>
@@ -117,8 +119,8 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:false, imgOnly:false, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
-try { state.skip = localStorage.getItem("abr_skip") !== "0"; state.useImg = localStorage.getItem("abr_img") === "1"; } catch(e){}
+const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
 const LS = "abr:";
 
 function say(t, err){ const m=$("msg"); m.textContent=t; m.className="msg"+(err?" err":""); }
@@ -138,13 +140,11 @@ async function fetchBook(id){
   if (!metaRes.ok) throw new Error("ما قدرت أوصل لبيانات الكتاب.");
   const meta = await metaRes.json();
   if (!meta.files) throw new Error("الكتاب مش موجود أو الرابط غلط.");
-  const f = meta.files.find(x => x.format === "DjVuTXT") || meta.files.find(x => /_djvu\.txt$/i.test(x.name));
-  if (!f) throw new Error("ما في نص جاهز لهالكتاب. غالباً هو مُعار أو بدون OCR.");
   const title = (meta.metadata && (Array.isArray(meta.metadata.title)?meta.metadata.title[0]:meta.metadata.title)) || id;
-  const txtRes = await fetch("https://archive.org/download/"+encodeURIComponent(id)+"/"+f.name.split("/").map(encodeURIComponent).join("/"));
-  if (!txtRes.ok) throw new Error("النص مش متاح للقراءة المفتوحة (الكتاب غالباً مُعار).");
-  const imagecount = parseInt(meta.metadata && (Array.isArray(meta.metadata.imagecount) ? meta.metadata.imagecount[0] : meta.metadata.imagecount), 10) || 0;
-  return { title, text: await txtRes.text(), imagecount };
+  const ic = meta.metadata && (Array.isArray(meta.metadata.imagecount) ? meta.metadata.imagecount[0] : meta.metadata.imagecount);
+  const imagecount = parseInt(ic, 10) || 0;
+  if (!imagecount) throw new Error("ما لقيت عدد صفحات الكتاب بأرشيف، فما منقدر نقرأه من الصور.");
+  return { title, imagecount };
 }
 
 /* ===== تنظيف مجاني + تقطيع ===== */
@@ -194,44 +194,6 @@ function chunkPara(p){
   if (cur) out.push(cur);
   return out;
 }
-/* بداية الحواشي بالصفحة: سطر فاصل (_____) أو سطر بيبدأ بـ (١) بنص الصفحة التحتاني */
-function findFoot(lines){
-  const n = lines.length; if (n < 6) return n;
-  let at = n;
-  for (let i = Math.floor(n*0.3); i < n-1; i++){
-    if (/^[\s_\-–—=*.ـ]{4,}$/.test(lines[i]) && lines[i].replace(/\s/g,"").length >= 4){ at = i; break; }
-  }
-  if (at === n){
-    const re = /^\s*([\(\[][\d٠-٩۰-۹]{1,2}[\)\]]|[\d٠-٩۰-۹]{1,2}\s*[-–—])\s*\S/;
-    for (let i = Math.floor(n*0.5); i < n; i++){ if (re.test(lines[i])){ at = i; break; } }
-  }
-  return (n - at) > n*0.6 ? n : at;           // إذا طلع أكتر من 60% من الصفحة حواشي، غالباً غلط
-}
-function chunkText(raw){
-  raw = raw.replace(/\r/g,"");
-  // رؤوس وتذييلات الصفحات: سطر قصير بيتكرر 4 مرات أو أكثر
-  const key = l => l.replace(/[\d٠-٩\s]+/g,"");
-  const freq = {};
-  normalizeChars(raw).split("\n").forEach(l => { const k = key(l.trim()); if (k && k.length < 70) freq[k] = (freq[k]||0)+1; });
-  const keep = l => {
-    if (!l) return false;
-    if (!new RegExp("[" + AR + "]").test(l) && l.length < 25) return false;      // أرقام صفحات/رموز/ضجيج لاتيني قصير
-    const k = key(l); return !(k.length < 70 && freq[k] >= 4);
-  };
-  const pages = raw.split("\f"), usePages = pages.length >= 5;   // بدون فواصل صفحات ما منقدر نحدد الحواشي ولا الصفحات
-  const s = makeSink();
-  for (let pi = 0; pi < pages.length; pi++){
-    s.cur = usePages ? pi : 0;
-    const lines = pages[pi].split("\n");
-    const fi = usePages ? findFoot(lines) : lines.length;
-    processBlock(s, lines.slice(0,fi), false, keep);
-    if (fi < lines.length) processBlock(s, lines.slice(fi), true, keep);
-  }
-  const out = s.out;
-  out.foot = s.foot; out.toc = s.toc; out.page = s.page; out.pagesN = usePages ? pages.length : 0;
-  return out;
-}
-
 /* ===== معالجة كتلة أسطر (متن أو حاشية) وبناء المقاطع ===== */
 function makeSink(){ return { out:[], foot:[], toc:[], page:[], cur:0 }; }
 function emitTo(s, text, isFoot){
@@ -316,6 +278,7 @@ function extractPage(pg){
     let text = state.cache.get(pg);
     if (text == null){
       text = await callExtract(bookId, pg);
+      if (state.id !== bookId) return;
       if (sb) sb.from("book_pages").upsert({ book_id:bookId, leaf:pg, text, updated_at:new Date().toISOString() }).then(({error}) => { if (error) console.warn("Supabase pages:", error.message); });
     }
     if (state.id !== bookId) return;
@@ -325,7 +288,14 @@ function extractPage(pg){
   state.busy.set(pg, pr);
   return pr;
 }
-function imgReady(){ return state.pagesN >= 5 && state.page.length === state.chunks.length; }
+function ensureCurrent(){
+  if (!state.id || !imgReady()) return;
+  const pg = state.page[state.idx];
+  if (state.imgDone.has(pg) || state.busy.has(pg)) return;
+  say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
+  extractPage(pg).then(() => say("تمت قراءة الصفحة " + (pg+1) + " من الصورة.")).catch(e => say(e.message, true));
+}
+function imgReady(){ return state.pagesN >= 1 && state.page.length === state.chunks.length; }
 function prefetch(pg){
   for (const q of [pg+1, pg+2]){
     if (q < state.pagesN && !state.imgDone.has(q) && !state.busy.has(q))
@@ -413,8 +383,7 @@ function speak(){
     say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
     extractPage(pg).then(() => { say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); })
       .then(() => true, e => {
-        if (state.imgOnly){ say(e.message, true); stop(); return false; }
-        say(e.message + " كملت من نص أرشيف.", true); state.useImg = false; $("useImg").checked = false; return true;
+        say(e.message, true); stop(); return false;
       })
       .then(ok => { if (ok && my === state.token && state.playing) speakNow(my); });
     return;
@@ -443,7 +412,7 @@ function go(k, resume){
   const was = resume;
   if (state.playing){ state.token++; speechSynthesis.cancel(); if (!resume){ state.playing = false; $("play").textContent = "▶ اقرأ"; } }
   state.idx = k; render(); saveSoon();
-  if (was) play();
+  if (was) play(); else ensureCurrent();
 }
 
 /* ===== الحفظ ===== */
@@ -451,11 +420,11 @@ let timer;
 function saveSoon(now){
   if (!state.id) return;
   const pos = toPos(state.idx), marks = state.marks.map(toPos);
-  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, page:pos[0], off:pos[1], marks, title:state.title, t:Date.now()}));
+  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, page:pos[0], off:pos[1], pagesN:state.pagesN, marks, title:state.title, archived:(()=>{ try{ return !!JSON.parse(localStorage.getItem(LS+state.id)).archived; }catch(e){ return false; } })(), t:Date.now()}));
   if (!sb) return;
   clearTimeout(timer);
   timer = setTimeout(async () => {
-    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:state.idx, page:pos[0], page_off:pos[1], total_chunks:state.chunks.length, bookmarks:marks, updated_at:new Date().toISOString() });
+    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:pos[0], page:pos[0], page_off:pos[1], total_chunks:state.pagesN, bookmarks:marks, updated_at:new Date().toISOString() });
     if (error) console.warn("Supabase:", error.message);
   }, now?0:1500);
 }
@@ -468,24 +437,61 @@ async function loadProgress(id){
   }
   return p;
 }
+let showArch = false;
 async function loadRecent(){
   const R = $("recent"); R.innerHTML = "";
   let items = [];
   if (sb){
-    const { data } = await sb.from("book_progress").select("book_id,title,chunk_index,total_chunks").order("updated_at",{ascending:false}).limit(8);
-    items = (data||[]).map(d=>({id:d.book_id,title:d.title,pct:d.total_chunks?Math.round(d.chunk_index/d.total_chunks*100):0}));
+    const { data } = await sb.from("book_progress").select("book_id,title,page,total_chunks,archived").order("updated_at",{ascending:false}).limit(60);
+    items = (data||[]).map(d => ({ id:d.book_id, title:d.title, archived:!!d.archived, pct: d.total_chunks ? Math.round(((d.page||0)+1)/d.total_chunks*100) : null }));
   } else {
-    for (let i=0;i<localStorage.length;i++){ const k=localStorage.key(i);
-      if (k.startsWith(LS)){ try{ const p=JSON.parse(localStorage.getItem(k)); items.push({id:k.slice(LS.length),title:p.title,t:p.t}); }catch(e){} } }
-    items.sort((a,b)=>(b.t||0)-(a.t||0)); items = items.slice(0,8);
+    for (let i=0;i<localStorage.length;i++){ const k = localStorage.key(i);
+      if (k.startsWith(LS)){ try{ const p = JSON.parse(localStorage.getItem(k));
+        items.push({ id:k.slice(LS.length), title:p.title, t:p.t, archived:!!p.archived, pct: p.pagesN ? Math.round(((p.page||0)+1)/p.pagesN*100) : null }); }catch(e){} } }
+    items.sort((a,b)=>(b.t||0)-(a.t||0));
   }
-  items.forEach(it=>{
-    const b = document.createElement("button");
-    b.innerHTML = ""; b.append(it.title||it.id);
-    if (it.pct!=null){ const s=document.createElement("small"); s.textContent="وصلت "+it.pct+"%"; b.appendChild(s); }
-    b.onclick = () => { $("url").value = it.id; openBook(); };
-    R.appendChild(b);
+  const arch = items.filter(x => x.archived), live = items.filter(x => !x.archived);
+  const show = (list, isArch) => list.forEach(it => {
+    const row = document.createElement("div"); row.className = "item";
+    const open = document.createElement("button"); open.className = "open"; open.append(it.title || it.id);
+    if (it.pct != null){ const s = document.createElement("small"); s.textContent = "وصلت " + it.pct + "%"; open.appendChild(s); }
+    open.onclick = () => { $("url").value = it.id; openBook(); };
+    const ar = document.createElement("button"); ar.textContent = isArch ? "↩ استرجاع" : "🗂 أرشفة"; ar.onclick = () => archiveBook(it.id, !isArch);
+    const del = document.createElement("button"); del.textContent = "🗑 حذف"; del.onclick = () => deleteBook(it.id, it.title || it.id);
+    row.append(open, ar, del); R.appendChild(row);
   });
+  show(live.slice(0,10), false);
+  if (arch.length){
+    const t = document.createElement("button"); t.className = "toggleArch";
+    t.textContent = (showArch ? "إخفاء" : "عرض") + " المؤرشفة (" + arch.length + ")";
+    t.onclick = () => { showArch = !showArch; loadRecent(); };
+    R.appendChild(t);
+    if (showArch) show(arch, true);
+  }
+}
+async function archiveBook(id, flag){
+  if (sb){
+    const { error } = await sb.from("book_progress").update({ archived: flag }).eq("book_id", id);
+    if (error){ say("تعذّرت الأرشفة: " + error.message + " (شغّلي setup.sql المحدّث بـ Supabase)", true); return; }
+  } else {
+    try { const p = JSON.parse(localStorage.getItem(LS+id)); p.archived = flag; localStorage.setItem(LS+id, JSON.stringify(p)); } catch(e){}
+  }
+  loadRecent();
+}
+async function deleteBook(id, title){
+  if (!confirm("بدك تمسحي «" + title + "» نهائياً؟ بينمسح مكانك وعلاماتك وكل الصفحات اللي انقرأت من الصور. ما في رجعة.")) return;
+  if (state.id === id){
+    clearTimeout(timer); stop(); state.id = null;
+    ["bookBox","readerBox","dock","tocBox"].forEach(x => $(x).classList.add("hide"));
+  }
+  try { localStorage.removeItem(LS+id); } catch(e){}
+  if (sb){
+    const a = await sb.from("book_pages").delete().eq("book_id", id);
+    const b = await sb.from("book_progress").delete().eq("book_id", id);
+    const err = a.error || b.error;
+    if (err){ say("تعذّر المسح: " + err.message, true); loadRecent(); return; }
+  }
+  say("انمسح «" + title + "» من الداتابيز."); loadRecent();
 }
 
 /* ===== فتح كتاب ===== */
@@ -494,14 +500,11 @@ async function openBook(){
   if (!id){ say("الرابط مش مفهوم. الصق رابط صفحة الكتاب من archive.org.", true); return; }
   stop(); $("load").disabled = true; say("عم أجيب الكتاب...");
   try{
-    const { title, text, imagecount } = await fetchBook(id);
-    let chunks = chunkText(text);
-    // نص أرشيف بدون فواصل صفحات: ما منقدر نربط النص بالصور، فبنبني الكتاب صفحة صفحة من الصور
-    const imgOnly = (chunks.pagesN || 0) < 5 && imagecount >= 5;
-    if (imgOnly){
-      chunks = Array.from({ length: imagecount }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت من الصورة)");
-      chunks.foot = chunks.map(() => false); chunks.toc = []; chunks.page = chunks.map((_, k) => k); chunks.pagesN = imagecount;
-    } else if (chunks.length < 3) throw new Error("النص فاضي تقريباً. الكتاب ممكن يكون صور بدون OCR.");
+    const { title, imagecount } = await fetchBook(id);
+    // بدون نص أرشيف أبداً: الكتاب صفحة صفحة، وكل صفحة بتنقرأ من صورتها
+    const imgOnly = true;
+    const chunks = Array.from({ length: imagecount }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت من الصورة)");
+    chunks.foot = chunks.map(() => false); chunks.toc = []; chunks.page = chunks.map((_, k) => k); chunks.pagesN = imagecount;
     Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, idx:0, marks:[],
       imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
@@ -515,17 +518,13 @@ async function openBook(){
       state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
       state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
     }
-    try { state.useImg = imgOnly ? true : localStorage.getItem("abr_img") === "1"; } catch(e){}
-    $("useImg").checked = state.useImg; $("useImg").disabled = imgOnly || !imgReady(); $("imgNow").disabled = !imgReady();
+    state.useImg = true; $("imgNow").disabled = false;
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
-    const nf = state.foot.filter(Boolean).length;
-    say("جاهز: " + state.chunks.length + " مقطع" + (nf ? " (منها " + nf + " حاشية)" : "") + "." + (p ? " كملت من وين وقفت." : ""));
-    if (imgOnly) say("وضع الصور: نص أرشيف ما فيه فواصل صفحات، فكل صفحة (من " + imagecount + ") بتنقرأ من صورتها لما توصلي لها. اضغطي اقرأ.");
-    else if (!imgReady()) say("قراءة الصور مش متاحة لهالكتاب: ما لقيت فواصل صفحات بالنص ولا عدد صفحاته.", true);
+    say("الكتاب فيه " + imagecount + " صفحة، وكل صفحة بتنقرأ من صورتها (بدون نص أرشيف)." + (p ? " كملت من وين وقفت." : ""));
     $("tocQ").value = ""; renderToc();
     $("tocBox").classList.toggle("hide", !!p);      // كتاب جديد: الفهرس مفتوح. كتاب كنتِ بنصه: مسكّر والزر موجود
-    render(); saveSoon(true); loadRecent();
+    render(); saveSoon(true); loadRecent(); ensureCurrent();
   }catch(e){
     const cors = e instanceof TypeError;
     say(cors ? "المتصفح منع الطلب من أرشيف (CORS). بنضيف Edge Function في Supabase لحل هالمشكلة." : e.message, true);
@@ -539,8 +538,6 @@ $("prev").onclick = () => go(step(state.idx-1, -1), state.playing);
 $("next").onclick = () => go(step(state.idx+1, 1), state.playing);
 $("tocBtn").onclick = () => { const b = $("tocBox"); b.classList.toggle("hide"); if (!b.classList.contains("hide")) renderToc(); };
 $("tocQ").oninput = renderToc;
-$("useImg").checked = state.useImg;
-$("useImg").onchange = e => { state.useImg = e.target.checked; try { localStorage.setItem("abr_img", state.useImg ? "1" : "0"); } catch(x){} };
 $("imgNow").onclick = async () => {
   if (!state.id || !imgReady()) return;
   const pg = state.page[state.idx]; say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");

@@ -130,13 +130,41 @@ async function fetchBook(id){
 }
 
 /* ===== تنظيف مجاني + تقطيع ===== */
+/* أخطاء OCR شائعة وآمنة (كلمات ما بتكون صحيحة بالعربي). ضيفي عليها من عندك: ["الغلط","الصح"] */
+const FIXES = [
+  ["أحلاق","أخلاق"], ["الأحيرة","الأخيرة"], ["الاحيرة","الأخيرة"], ["النراع","النزاع"],
+  ["املك","الملك"], ["اللإستيلاء","للاستيلاء"], ["الإستيلاء","الاستيلاء"]
+];
+const AR = "\\u0621-\\u064A";
+function normalizeChars(t){
+  const digits = {"۰":"٠","۱":"١","۲":"٢","۳":"٣","۴":"٤","۵":"٥","۶":"٦","۷":"٧","۸":"٨","۹":"٩"};
+  t = t.replace(/[۰-۹]/g, d => digits[d])
+       .replace(/[کڪ]/g,"ك").replace(/ی/g,"ي").replace(/[ھہۂ]/g,"ه").replace(/ە/g,"ه").replace(/ۃ/g,"ة")
+       .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g,"")
+       .replace(/ـ+/g,"")                                       // التطويل
+       .replace(/\.{3,}|…|·{2,}/g," ")                          // نقاط الفهارس
+       .replace(/[«»"“”„]/g," ")                                // علامات تنصيص بتخرّب القراءة
+       .replace(/([\u0600-\u06FF])['’‘`´]+(?=[\u0600-\u06FF])/g,"$1 ")  // فاصلة عالقة بنص الكلمات
+       .replace(/\(\s*[\d٠-٩]+\s*\)|\[\s*[\d٠-٩]+\s*\]/g," ")    // أرقام الهوامش (١)
+       .replace(/([\u0621-\u064A]),(?=\s)/g,"$1،").replace(/([\u0621-\u064A])\?/g,"$1؟");
+  for (const [a,b] of FIXES)
+    t = t.replace(new RegExp("(?<![" + AR + "])([وفب]?)" + a + "(?![" + AR + "])","g"), (m, p) => p + b);
+  return t;
+}
 function chunkText(raw){
-  let t = raw.replace(/\r/g,"").replace(/\f/g,"\n\n")
-    .replace(/[\u200B-\u200F\u202A-\u202E]/g,"")
-    .replace(/ـ+/g,"");                       // التطويل
+  let t = normalizeChars(raw.replace(/\r/g,"").replace(/\f/g,"\n\n"));
+  // رؤوس وتذييلات الصفحات: سطر قصير بيتكرر 4 مرات أو أكثر
+  const key = l => l.replace(/[\d٠-٩\s]+/g,"");
+  const freq = {};
+  t.split("\n").forEach(l => { const k = key(l.trim()); if (k && k.length < 70) freq[k] = (freq[k]||0)+1; });
+  const keep = l => {
+    if (!l) return false;
+    if (!new RegExp("[" + AR + "]").test(l) && l.length < 25) return false;      // أرقام صفحات/رموز/ضجيج لاتيني قصير
+    const k = key(l); return !(k.length < 70 && freq[k] >= 4);
+  };
   const paras = t.split(/\n\s*\n/).map(p => p
-      .split("\n").map(l=>l.trim()).filter(l => l && !/^[\d٠-٩\s\-–—.]+$/.test(l)) // أسطر أرقام الصفحات
-      .join(" ").replace(/\s{2,}/g," ").trim())
+      .split("\n").map(l=>l.trim()).filter(keep)
+      .join(" ").replace(/\s+([.،؛؟!:])/g,"$1").replace(/\s{2,}/g," ").trim())
     .filter(p => p.length > 1);
   const out = [], MAX = 320;
   for (const p of paras){

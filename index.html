@@ -79,6 +79,8 @@ select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var
       <button id="tocBtn">📑 الفهرس</button>
       <button id="mark">🔖 علّم هالمكان</button>
       <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
+      <label class="msg" style="margin:0"><input type="checkbox" id="useImg"> 🖼 اقرأ من صور الصفحات (Gemini)</label>
+      <button id="imgNow">🖼 هالصفحة من الصورة</button>
     </div>
     <div class="marks" id="marks"></div>
   </div>
@@ -115,8 +117,8 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, title:"", chunks:[], foot:[], toc:[], heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
-try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
+const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:false, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+try { state.skip = localStorage.getItem("abr_skip") !== "0"; state.useImg = localStorage.getItem("abr_img") === "1"; } catch(e){}
 const LS = "abr:";
 
 function say(t, err){ const m=$("msg"); m.textContent=t; m.className="msg"+(err?" err":""); }
@@ -215,35 +217,119 @@ function chunkText(raw){
     if (!new RegExp("[" + AR + "]").test(l) && l.length < 25) return false;      // أرقام صفحات/رموز/ضجيج لاتيني قصير
     const k = key(l); return !(k.length < 70 && freq[k] >= 4);
   };
-  const pages = raw.split("\f"), usePages = pages.length >= 5;   // بدون فواصل صفحات ما منقدر نحدد الحواشي
-  const out = [], foot = [], toc = [];
-  const emit = (text, isFoot) => {
-    text = text.replace(/\s+([.،؛؟!:])/g,"$1").replace(/\s{2,}/g," ").trim();
-    if (text.length > 1) chunkPara(text).forEach(c => { out.push(c); foot.push(isFoot); });
-  };
-  for (const pg of pages){
-    const lines = pg.split("\n");
+  const pages = raw.split("\f"), usePages = pages.length >= 5;   // بدون فواصل صفحات ما منقدر نحدد الحواشي ولا الصفحات
+  const s = makeSink();
+  for (let pi = 0; pi < pages.length; pi++){
+    s.cur = usePages ? pi : 0;
+    const lines = pages[pi].split("\n");
     const fi = usePages ? findFoot(lines) : lines.length;
-    const blocks = [[lines.slice(0,fi), false]];
-    if (fi < lines.length) blocks.push([lines.slice(fi), true]);
-    for (const [ls, isFoot] of blocks){
-      normalizeChars(ls.join("\n")).split(/\n\s*\n/).forEach(par => {
-        let buf = [];
-        for (const l0 of par.split("\n")){
-          const l = l0.trim(); if (!keep(l)) continue;
-          if (!isFoot && isHeading(l)){                       // العنوان بياخد مقطع لحاله وبينضاف للفهرس
-            emit(buf.join(" "), false); buf = [];
-            out.push(l.replace(/\s{2,}/g," ")); foot.push(false); toc.push({ i: out.length-1, t: l });
-            continue;
-          }
-          buf.push(l);
-        }
-        emit(buf.join(" "), isFoot);
-      });
-    }
+    processBlock(s, lines.slice(0,fi), false, keep);
+    if (fi < lines.length) processBlock(s, lines.slice(fi), true, keep);
   }
-  out.foot = foot; out.toc = toc;
+  const out = s.out;
+  out.foot = s.foot; out.toc = s.toc; out.page = s.page; out.pagesN = usePages ? pages.length : 0;
   return out;
+}
+
+/* ===== معالجة كتلة أسطر (متن أو حاشية) وبناء المقاطع ===== */
+function makeSink(){ return { out:[], foot:[], toc:[], page:[], cur:0 }; }
+function emitTo(s, text, isFoot){
+  text = text.replace(/\s+([.،؛؟!:])/g,"$1").replace(/\s{2,}/g," ").trim();
+  if (text.length > 1) chunkPara(text).forEach(c => { s.out.push(c); s.foot.push(isFoot); s.page.push(s.cur); });
+}
+function processBlock(s, ls, isFoot, keep){
+  normalizeChars(ls.join("\n")).split(/\n\s*\n/).forEach(par => {
+    let buf = [];
+    for (const l0 of par.split("\n")){
+      const l = l0.trim(); if (!keep(l)) continue;
+      if (!isFoot && isHeading(l)){                       // العنوان بياخد مقطع لحاله وبينضاف للفهرس
+        emitTo(s, buf.join(" "), false); buf = [];
+        s.out.push(l.replace(/\s{2,}/g," ")); s.foot.push(false); s.page.push(s.cur); s.toc.push({ i: s.out.length-1, t: l });
+        continue;
+      }
+      buf.push(l);
+    }
+    emitTo(s, buf.join(" "), isFoot);
+  });
+}
+/* نص رجعلنا من Gemini لصفحة وحدة: الحواشي بعد سطر فاصل ______ */
+function chunkGemini(text){
+  const s = makeSink();
+  const lines = text.replace(/\r/g,"").split("\n");
+  const cut = lines.findIndex(l => /^[_=\-]{4,}$/.test(l.trim()));
+  const keepAll = l => !!l;
+  processBlock(s, cut < 0 ? lines : lines.slice(0,cut), false, keepAll);
+  if (cut >= 0) processBlock(s, lines.slice(cut+1), true, keepAll);
+  return s;
+}
+
+/* ===== استبدال صفحة بنص مستخلص من الصورة ===== */
+function firstOf(pg){ const i = state.page.indexOf(pg); return i < 0 ? 0 : i; }
+function toPos(k){ const pg = state.page[k] ?? 0; return [pg, k - firstOf(pg)]; }
+function fromPos(pos){
+  const n = state.chunks.length, P = state.page;
+  let i = P.indexOf(pos[0]); if (i < 0){ i = P.findIndex(x => x >= pos[0]); if (i < 0) i = n-1; }
+  let last = i; while (last+1 < n && P[last+1] === P[i]) last++;
+  return Math.max(0, Math.min(i + (pos[1]||0), last));
+}
+function applyPage(pg, text){
+  const s = chunkGemini(text); if (!s.out.length) return false;
+  const P = state.page;
+  let start = P.findIndex(x => x >= pg); if (start < 0) start = P.length;
+  let end = start-1; while (end+1 < P.length && P[end+1] === pg) end++;
+  const delta = s.out.length - (end-start+1);
+  state.chunks.splice(start, end-start+1, ...s.out);
+  state.foot.splice(start, end-start+1, ...s.foot);
+  state.page.splice(start, end-start+1, ...s.out.map(() => pg));
+  state.marks = state.marks.map(k => k > end ? k+delta : (k >= start ? start : k));
+  state.toc = state.toc.filter(x => x.i < start || x.i > end)
+    .map(x => x.i > end ? { ...x, i: x.i+delta } : x)
+    .concat(s.toc.map(x => ({ ...x, i: x.i+start }))).sort((a,b) => a.i-b.i);
+  state.heads = new Set(state.toc.map(x => x.i));
+  if (state.idx > end) state.idx += delta; else if (state.idx >= start) state.idx = start;
+  state.imgDone.add(pg);
+  return true;
+}
+function appKey(){
+  let k = localStorage.getItem("abr_appkey");
+  if (!k){ k = (prompt("اكتبي مفتاح التطبيق (APP_KEY اللي حطيتيه بـ Supabase):") || "").trim(); if (k) localStorage.setItem("abr_appkey", k); }
+  return k;
+}
+async function callExtract(id, leaf){
+  const key = appKey(); if (!key) throw new Error("لازم مفتاح التطبيق.");
+  const r = await fetch(SUPABASE_URL + "/functions/v1/extract-page", {
+    method:"POST", headers:{ "Content-Type":"application/json", "x-app-key":key, "apikey":SUPABASE_KEY },
+    body: JSON.stringify({ id, leaf })
+  });
+  let d = {}; try { d = await r.json(); } catch(e){}
+  if (r.status === 401){ localStorage.removeItem("abr_appkey"); throw new Error("مفتاح التطبيق غلط. جرّبي من جديد."); }
+  if (r.status === 429) throw new Error("وصلتي لحد Gemini المجاني. استني شوي (أو لبكرا) وجرّبي.");
+  if (!r.ok || !d.text){ console.warn("extract-page:", d); throw new Error(d.error || ("فشل جلب الصفحة (" + r.status + ")")); }
+  return d.text;
+}
+function extractPage(pg){
+  if (state.imgDone.has(pg)) return Promise.resolve();
+  if (state.busy.has(pg)) return state.busy.get(pg);
+  const bookId = state.id;
+  const pr = (async () => {
+    let text = state.cache.get(pg);
+    if (text == null){
+      text = await callExtract(bookId, pg);
+      if (sb) sb.from("book_pages").upsert({ book_id:bookId, leaf:pg, text, updated_at:new Date().toISOString() }).then(({error}) => { if (error) console.warn("Supabase pages:", error.message); });
+    }
+    if (state.id !== bookId) return;
+    if (!applyPage(pg, text)) throw new Error("النص المستخلص فاضي.");
+    render(); saveSoon();
+  })().finally(() => state.busy.delete(pg));
+  state.busy.set(pg, pr);
+  return pr;
+}
+function imgReady(){ return state.pagesN >= 5 && state.page.length === state.chunks.length; }
+function prefetch(pg){
+  for (const q of [pg+1, pg+2]){
+    if (q < state.pagesN && !state.imgDone.has(q) && !state.busy.has(q))
+      state.queue = state.queue.then(() => state.useImg ? extractPage(q) : null).catch(() => {});
+  }
 }
 
 /* ===== العرض ===== */
@@ -321,6 +407,18 @@ function step(k, dir){
 function speak(){
   speechSynthesis.cancel();
   const my = ++state.token;
+  if (state.useImg && imgReady() && !state.imgDone.has(state.page[state.idx])){
+    const pg = state.page[state.idx];
+    say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
+    extractPage(pg).then(() => { say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); })
+      .catch(e => { say(e.message + " كملت من نص أرشيف.", true); state.useImg = false; $("useImg").checked = false; })
+      .then(() => { if (my === state.token && state.playing) speakNow(my); });
+    return;
+  }
+  speakNow(my);
+}
+function speakNow(my){
+  if (state.useImg && imgReady()) prefetch(state.page[state.idx]);
   const u = new SpeechSynthesisUtterance(state.chunks[state.idx]);
   const vi = +$("voice").value, v = vi >= 0 ? state.voices[vi] : null;
   if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
@@ -348,11 +446,12 @@ function go(k, resume){
 let timer;
 function saveSoon(now){
   if (!state.id) return;
-  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, marks:state.marks, title:state.title, t:Date.now()}));
+  const pos = toPos(state.idx), marks = state.marks.map(toPos);
+  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, page:pos[0], off:pos[1], marks, title:state.title, t:Date.now()}));
   if (!sb) return;
   clearTimeout(timer);
   timer = setTimeout(async () => {
-    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:state.idx, total_chunks:state.chunks.length, bookmarks:state.marks, updated_at:new Date().toISOString() });
+    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:state.idx, page:pos[0], page_off:pos[1], total_chunks:state.chunks.length, bookmarks:marks, updated_at:new Date().toISOString() });
     if (error) console.warn("Supabase:", error.message);
   }, now?0:1500);
 }
@@ -361,7 +460,7 @@ async function loadProgress(id){
   try { p = JSON.parse(localStorage.getItem(LS+id)); } catch(e){}
   if (sb){
     const { data } = await sb.from("book_progress").select("*").eq("book_id", id).maybeSingle();
-    if (data) p = { idx:data.chunk_index, marks:data.bookmarks||[] };
+    if (data) p = { idx:data.chunk_index, page:data.page ?? undefined, off:data.page_off ?? 0, marks:data.bookmarks||[] };
   }
   return p;
 }
@@ -394,14 +493,24 @@ async function openBook(){
     const { title, text } = await fetchBook(id);
     const chunks = chunkText(text);
     if (chunks.length < 3) throw new Error("النص فاضي تقريباً. الكتاب ممكن يكون صور بدون OCR.");
-    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], idx:0, marks:[] });
+    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, idx:0, marks:[],
+      imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
     const p = await loadProgress(id);
-    if (p){ state.idx = Math.min(p.idx||0, chunks.length-1); state.marks = p.marks||[]; }
+    // الصفحات اللي استخلصناها قبل من الصور (محفوظة بـ Supabase) بتنطبق قبل ما نحدد المكان
+    if (sb && imgReady()){
+      const { data } = await sb.from("book_pages").select("leaf,text").eq("book_id", id).order("leaf");
+      (data||[]).forEach(r => { state.cache.set(r.leaf, r.text); applyPage(r.leaf, r.text); });
+    }
+    if (p){
+      state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
+      state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
+    }
+    $("useImg").disabled = $("imgNow").disabled = !imgReady();
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
     const nf = state.foot.filter(Boolean).length;
-    say("جاهز: " + chunks.length + " مقطع" + (nf ? " (منها " + nf + " حاشية)" : "") + "." + (p ? " كملت من وين وقفت." : ""));
+    say("جاهز: " + state.chunks.length + " مقطع" + (nf ? " (منها " + nf + " حاشية)" : "") + "." + (p ? " كملت من وين وقفت." : ""));
     $("tocQ").value = ""; renderToc();
     $("tocBox").classList.toggle("hide", !!p);      // كتاب جديد: الفهرس مفتوح. كتاب كنتِ بنصه: مسكّر والزر موجود
     render(); saveSoon(true); loadRecent();
@@ -418,6 +527,13 @@ $("prev").onclick = () => go(step(state.idx-1, -1), state.playing);
 $("next").onclick = () => go(step(state.idx+1, 1), state.playing);
 $("tocBtn").onclick = () => { const b = $("tocBox"); b.classList.toggle("hide"); if (!b.classList.contains("hide")) renderToc(); };
 $("tocQ").oninput = renderToc;
+$("useImg").checked = state.useImg;
+$("useImg").onchange = e => { state.useImg = e.target.checked; try { localStorage.setItem("abr_img", state.useImg ? "1" : "0"); } catch(x){} };
+$("imgNow").onclick = async () => {
+  if (!state.id || !imgReady()) return;
+  const pg = state.page[state.idx]; say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
+  try { await extractPage(pg); say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); } catch(e){ say(e.message, true); }
+};
 $("skipFoot").checked = state.skip;
 $("skipFoot").onchange = e => { state.skip = e.target.checked; try { localStorage.setItem("abr_skip", state.skip ? "1" : "0"); } catch(x){} if (state.id) render(); };
 $("seek").onchange = e => go(+e.target.value, state.playing);

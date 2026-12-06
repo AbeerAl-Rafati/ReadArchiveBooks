@@ -135,15 +135,40 @@ function parseId(s){
 }
 
 /* ===== جلب النص ===== */
+/* عدد صفحات الكتاب: من بيانات الكتاب، وإلا من ملفات أرشيف الجانبية، وإلا من فواصل نص أرشيف (للعدّ بس) */
+async function getPageCount(id, meta){
+  const m = meta.metadata || {};
+  const ic = parseInt(Array.isArray(m.imagecount) ? m.imagecount[0] : m.imagecount, 10);
+  if (ic > 0) return ic;
+  const base = "https://archive.org/download/" + encodeURIComponent(id) + "/";
+  const names = (meta.files || []).map(f => f.name);
+  const url = re => { const n = names.find(x => re.test(x)); return n ? base + n.split("/").map(encodeURIComponent).join("/") : null; };
+  try {
+    const u = url(/_page_numbers\.json$/i);
+    if (u){ const r = await fetch(u); if (r.ok){ const d = await r.json(); const c = (d.pages || []).length; if (c > 0) return c; } }
+  } catch(e){}
+  try {
+    const u = url(/_scandata\.xml$/i);
+    if (u){ const r = await fetch(u); if (r.ok){ const c = ((await r.text()).match(/<page[\s>]/g) || []).length; if (c > 0) return c; } }
+  } catch(e){}
+  try {
+    const u = url(/_djvu\.txt$/i);
+    if (u){ const r = await fetch(u); if (r.ok){ const parts = (await r.text()).split("\f"); if (!parts[parts.length-1].trim()) parts.pop(); if (parts.length >= 5) return parts.length; } }
+  } catch(e){}
+  return 0;
+}
 async function fetchBook(id){
   const metaRes = await fetch("https://archive.org/metadata/"+encodeURIComponent(id));
   if (!metaRes.ok) throw new Error("ما قدرت أوصل لبيانات الكتاب.");
   const meta = await metaRes.json();
   if (!meta.files) throw new Error("الكتاب مش موجود أو الرابط غلط.");
   const title = (meta.metadata && (Array.isArray(meta.metadata.title)?meta.metadata.title[0]:meta.metadata.title)) || id;
-  const ic = meta.metadata && (Array.isArray(meta.metadata.imagecount) ? meta.metadata.imagecount[0] : meta.metadata.imagecount);
-  const imagecount = parseInt(ic, 10) || 0;
-  if (!imagecount) throw new Error("ما لقيت عدد صفحات الكتاب بأرشيف، فما منقدر نقرأه من الصور.");
+  let imagecount = await getPageCount(id, meta);
+  if (!imagecount){
+    const a = parseInt(prompt("ما قدرت أعرف عدد صفحات الكتاب تلقائياً. اكتبي عدد صفحاته (رقم تقريبي بيكفي):") || "", 10);
+    if (a >= 1 && a <= 5000) imagecount = a;
+  }
+  if (!imagecount) throw new Error("ما عرفت عدد صفحات الكتاب، فما منقدر نقرأه من الصور.");
   return { title, imagecount };
 }
 

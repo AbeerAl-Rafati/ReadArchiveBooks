@@ -45,6 +45,10 @@ select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var
 .chunk.cur{background:var(--hl);outline:1px solid var(--accent)}
 .chunk.foot{font-size:.82em;opacity:.65;border-inline-start:3px solid var(--line);font-family:'Readex Pro',system-ui,sans-serif;line-height:1.9}
 .chunk.foot.skipped{opacity:.4}
+details.pg{margin-top:10px}
+details.pg > summary{cursor:pointer;font-family:'Readex Pro',system-ui,sans-serif;font-size:.62em;font-weight:600;padding:8px 12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--muted)}
+details.pg.curpg > summary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+details.pg[open] > summary{margin-bottom:6px}
 .chunk.head{font-weight:700;font-size:1.15em;margin-top:12px}
 #tocList{max-height:50vh;overflow:auto;margin-top:8px}
 #tocList button{display:block;width:100%;text-align:right;margin-top:5px}
@@ -120,7 +124,7 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
 try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
 const LS = "abr:";
 
@@ -354,21 +358,38 @@ function prefetch(pg){
 
 /* ===== العرض ===== */
 function render(){
-  const R = $("reader"), c = state.chunks, i = state.idx;
-  const from = Math.max(0, i-3), to = Math.min(c.length, i+14);
+  const R = $("reader"), c = state.chunks, i = state.idx, P = state.page;
+  const cp = P[i] ?? 0, from = Math.max(0, cp-4), to = Math.min(state.pagesN-1, cp+12);
   R.innerHTML = "";
-  for (let k=from; k<to; k++){
+  let curPg = -1, box = null;
+  for (let k = 0; k < c.length; k++){
+    const pg = P[k] ?? 0;
+    if (pg < from) continue;
+    if (pg > to) break;
+    if (pg !== curPg){                                       // بداية صفحة جديدة: عنوان "ص n" قابل للفتح والإغلاق
+      curPg = pg;
+      const dd = document.createElement("details"); dd.className = "pg" + (pg === cp ? " curpg" : "");
+      const sum = document.createElement("summary");
+      sum.textContent = "ص " + (pg+1) + "   " + (state.imgDone.has(pg) ? "✓" : "⏳");
+      dd.appendChild(sum);
+      dd.open = pg === cp || state.openPages.has(pg);
+      dd.addEventListener("toggle", () => {
+        if (pg === (state.page[state.idx] ?? 0)) return;     // الصفحة الحالية بتضل مفتوحة
+        if (dd.open) state.openPages.add(pg); else state.openPages.delete(pg);
+      });
+      R.appendChild(dd); box = dd;
+    }
     const d = document.createElement("div");
     d.className = "chunk" + (k<i?" past":"") + (k===i?" cur":"") + (state.marks.includes(k)?" mark":"") + (state.foot[k]?" foot"+(state.skip?" skipped":""):"") + (state.heads.has(k)?" head":"");
     d.textContent = c[k]; d.tabIndex = 0;
     d.onclick = () => go(k, state.playing);
     d.onkeydown = e => { if (e.key==="Enter") go(k, true); };
-    R.appendChild(d);
+    box.appendChild(d);
   }
   $("seek").max = Math.max(0, c.length-1); $("seek").value = i;
-  $("posTxt").textContent = "مقطع " + (i+1) + " من " + c.length;
-  $("pct").textContent = Math.round(((i+1)/c.length)*100) + "%";
-  $("reader").style.fontSize = $("fs").value + "rem";
+  $("posTxt").textContent = "ص " + (cp+1) + " من " + state.pagesN;
+  $("pct").textContent = Math.round(((cp+1) / Math.max(1, state.pagesN)) * 100) + "%";
+  R.style.fontSize = $("fs").value + "rem";
   const cur = R.querySelector(".cur"); if (cur) cur.scrollIntoView({block:"center", behavior:"smooth"});
   renderMarks();
 }
@@ -384,7 +405,7 @@ function renderToc(){
   const cap = 400;
   shown.slice(0, cap).forEach(x => {
     const b = document.createElement("button");
-    b.append(x.t); const s = document.createElement("small"); s.textContent = "  " + Math.round(x.i/n*100) + "%"; b.appendChild(s);
+    b.append(x.t); const s = document.createElement("small"); s.textContent = "  ص " + ((state.page[x.i] ?? 0) + 1); b.appendChild(s);
     b.onclick = () => { $("tocBox").classList.add("hide"); go(x.i, true); };
     L.appendChild(b);
   });
@@ -396,7 +417,7 @@ function renderMarks(){
   const M = $("marks"); M.innerHTML = "";
   state.marks.slice().sort((a,b)=>a-b).forEach(k=>{
     const b = document.createElement("button");
-    b.textContent = "🔖 " + (k+1) + " (" + Math.round(k/state.chunks.length*100) + "%)";
+    b.textContent = "🔖 ص " + ((state.page[k] ?? 0) + 1);
     b.onclick = () => go(k, false);
     b.oncontextmenu = e => { e.preventDefault(); state.marks = state.marks.filter(x=>x!==k); saveSoon(true); render(); };
     b.title = "اضغط للانتقال، ضغطة مطوّلة/يمين لحذف العلامة";
@@ -555,7 +576,7 @@ async function openBook(){
     const chunks = Array.from({ length: imagecount }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت من الصورة)");
     chunks.foot = chunks.map(() => false); chunks.toc = []; chunks.page = chunks.map((_, k) => k); chunks.pagesN = imagecount;
     Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, idx:0, marks:[],
-      imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
+      openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
     const p = await loadProgress(id);
     // الصفحات اللي استخلصناها قبل من الصور (محفوظة بـ Supabase) بتنطبق قبل ما نحدد المكان

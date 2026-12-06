@@ -284,7 +284,7 @@ function appKey(){
   if (!k){ k = (prompt("اكتبي مفتاح التطبيق (APP_KEY اللي حطيتيه بـ Supabase):") || "").trim(); if (k) localStorage.setItem("abr_appkey", k); }
   return k;
 }
-async function callExtract(id, leaf){
+async function callExtractOnce(id, leaf){
   const key = appKey(); if (!key) throw new Error("لازم مفتاح التطبيق.");
   let r;
   try {
@@ -302,12 +302,22 @@ async function callExtract(id, leaf){
     throw new Error("Supabase رفض الطلب (401): طفّي Verify JWT للـ function. " + (d.message || ""));
   }
   if (r.status === 429) throw new Error("وصلتي لحد Gemini المجاني. استني شوي (أو لبكرا) وجرّبي.");
+  if (r.status === 503) throw Object.assign(new Error("Gemini عليه ضغط حالياً (مؤقت). جرّبي بعد دقيقة."), { retry:true });
   if (!r.ok || !d.text){
     console.warn("extract-page:", d);
     const more = d.tried ? " | " + d.tried.join(" ; ").slice(0, 400) : "";
     throw new Error((d.error || d.message || ("فشل جلب الصفحة (" + r.status + ")")) + more);
   }
   return d.text;
+}
+async function callExtract(id, leaf){
+  try { return await callExtractOnce(id, leaf); }
+  catch(e){
+    if (!e.retry) throw e;
+    say("Gemini مشغول، عم أعيد المحاولة بعد شوي...");
+    await new Promise(r => setTimeout(r, 7000));
+    return await callExtractOnce(id, leaf);
+  }
 }
 function extractPage(pg){
   if (state.imgDone.has(pg)) return Promise.resolve();

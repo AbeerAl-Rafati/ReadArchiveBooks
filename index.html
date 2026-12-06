@@ -117,7 +117,7 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:false, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:false, imgOnly:false, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
 try { state.skip = localStorage.getItem("abr_skip") !== "0"; state.useImg = localStorage.getItem("abr_img") === "1"; } catch(e){}
 const LS = "abr:";
 
@@ -143,7 +143,8 @@ async function fetchBook(id){
   const title = (meta.metadata && (Array.isArray(meta.metadata.title)?meta.metadata.title[0]:meta.metadata.title)) || id;
   const txtRes = await fetch("https://archive.org/download/"+encodeURIComponent(id)+"/"+f.name.split("/").map(encodeURIComponent).join("/"));
   if (!txtRes.ok) throw new Error("النص مش متاح للقراءة المفتوحة (الكتاب غالباً مُعار).");
-  return { title, text: await txtRes.text() };
+  const imagecount = parseInt(meta.metadata && (Array.isArray(meta.metadata.imagecount) ? meta.metadata.imagecount[0] : meta.metadata.imagecount), 10) || 0;
+  return { title, text: await txtRes.text(), imagecount };
 }
 
 /* ===== تنظيف مجاني + تقطيع ===== */
@@ -411,8 +412,11 @@ function speak(){
     const pg = state.page[state.idx];
     say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
     extractPage(pg).then(() => { say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); })
-      .catch(e => { say(e.message + " كملت من نص أرشيف.", true); state.useImg = false; $("useImg").checked = false; })
-      .then(() => { if (my === state.token && state.playing) speakNow(my); });
+      .then(() => true, e => {
+        if (state.imgOnly){ say(e.message, true); stop(); return false; }
+        say(e.message + " كملت من نص أرشيف.", true); state.useImg = false; $("useImg").checked = false; return true;
+      })
+      .then(ok => { if (ok && my === state.token && state.playing) speakNow(my); });
     return;
   }
   speakNow(my);
@@ -490,10 +494,15 @@ async function openBook(){
   if (!id){ say("الرابط مش مفهوم. الصق رابط صفحة الكتاب من archive.org.", true); return; }
   stop(); $("load").disabled = true; say("عم أجيب الكتاب...");
   try{
-    const { title, text } = await fetchBook(id);
-    const chunks = chunkText(text);
-    if (chunks.length < 3) throw new Error("النص فاضي تقريباً. الكتاب ممكن يكون صور بدون OCR.");
-    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, idx:0, marks:[],
+    const { title, text, imagecount } = await fetchBook(id);
+    let chunks = chunkText(text);
+    // نص أرشيف بدون فواصل صفحات: ما منقدر نربط النص بالصور، فبنبني الكتاب صفحة صفحة من الصور
+    const imgOnly = (chunks.pagesN || 0) < 5 && imagecount >= 5;
+    if (imgOnly){
+      chunks = Array.from({ length: imagecount }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت من الصورة)");
+      chunks.foot = chunks.map(() => false); chunks.toc = []; chunks.page = chunks.map((_, k) => k); chunks.pagesN = imagecount;
+    } else if (chunks.length < 3) throw new Error("النص فاضي تقريباً. الكتاب ممكن يكون صور بدون OCR.");
+    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, idx:0, marks:[],
       imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
     const p = await loadProgress(id);
@@ -506,11 +515,14 @@ async function openBook(){
       state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
       state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
     }
-    $("useImg").disabled = $("imgNow").disabled = !imgReady();
+    try { state.useImg = imgOnly ? true : localStorage.getItem("abr_img") === "1"; } catch(e){}
+    $("useImg").checked = state.useImg; $("useImg").disabled = imgOnly || !imgReady(); $("imgNow").disabled = !imgReady();
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
     const nf = state.foot.filter(Boolean).length;
     say("جاهز: " + state.chunks.length + " مقطع" + (nf ? " (منها " + nf + " حاشية)" : "") + "." + (p ? " كملت من وين وقفت." : ""));
+    if (imgOnly) say("وضع الصور: نص أرشيف ما فيه فواصل صفحات، فكل صفحة (من " + imagecount + ") بتنقرأ من صورتها لما توصلي لها. اضغطي اقرأ.");
+    else if (!imgReady()) say("قراءة الصور مش متاحة لهالكتاب: ما لقيت فواصل صفحات بالنص ولا عدد صفحاته.", true);
     $("tocQ").value = ""; renderToc();
     $("tocBox").classList.toggle("hide", !!p);      // كتاب جديد: الفهرس مفتوح. كتاب كنتِ بنصه: مسكّر والزر موجود
     render(); saveSoon(true); loadRecent();

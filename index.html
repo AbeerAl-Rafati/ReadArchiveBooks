@@ -40,6 +40,12 @@ select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var
 .chunk{padding:6px 10px;border-radius:8px;cursor:pointer;margin:2px 0}
 .chunk.past{opacity:.55}
 .chunk.cur{background:var(--hl);outline:1px solid var(--accent)}
+.chunk.foot{font-size:.82em;opacity:.65;border-inline-start:3px solid var(--line);font-family:'Readex Pro',system-ui,sans-serif;line-height:1.9}
+.chunk.foot.skipped{opacity:.4}
+.chunk.head{font-weight:700;font-size:1.15em;margin-top:12px}
+#tocList{max-height:50vh;overflow:auto;margin-top:8px}
+#tocList button{display:block;width:100%;text-align:right;margin-top:5px}
+#tocList small{color:var(--muted)}
 .chunk.mark::after{content:" 🔖"}
 .dock{position:fixed;inset:auto 0 0 0;background:var(--panel);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px))}
 .dock .in{max-width:760px;margin:0 auto}
@@ -70,9 +76,17 @@ select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var
       <label class="msg" style="margin:0">حجم الخط
         <select id="fs"><option value="1.1">صغير</option><option value="1.35" selected>متوسط</option><option value="1.7">كبير</option><option value="2.1">كبير جداً</option></select>
       </label>
+      <button id="tocBtn">📑 الفهرس</button>
       <button id="mark">🔖 علّم هالمكان</button>
+      <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
     </div>
     <div class="marks" id="marks"></div>
+  </div>
+
+  <div class="box hide" id="tocBox">
+    <input type="text" id="tocQ" placeholder="ابحثي بالفهرس" style="direction:rtl;text-align:right" aria-label="بحث بالفهرس">
+    <div class="msg" id="tocNote"></div>
+    <div id="tocList"></div>
   </div>
 
   <div class="box hide" id="readerBox"><div id="reader"></div></div>
@@ -101,7 +115,8 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, title:"", chunks:[], idx:0, playing:false, marks:[], token:0, voices:[] };
+const state = { id:null, title:"", chunks:[], foot:[], toc:[], heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
 const LS = "abr:";
 
 function say(t, err){ const m=$("msg"); m.textContent=t; m.className="msg"+(err?" err":""); }
@@ -151,37 +166,83 @@ function normalizeChars(t){
     t = t.replace(new RegExp("(?<![" + AR + "])([وفب]?)" + a + "(?![" + AR + "])","g"), (m, p) => p + b);
   return t;
 }
+/* عناوين الفصول: سطر قصير بيبدأ بـ الفصل/الباب/المبحث/... ومش جملة ومش منتهي برقم صفحة */
+const HEAD_RE = /^(?:ال)?(?:فصل|باب|مبحث|مطلب|قسم|جزء|مقدمة|تمهيد|خاتمة|فهرس)(?![\u0621-\u064A])/;
+const BOOK_RE = /^كتاب(?![\u0621-\u064A])/;
+function isHeading(l){
+  if (l.length < 3 || l.length > 70 || l.split(/\s+/).length > 10) return false;
+  if (/[.،؛:]\s*$/.test(l) || /[\d٠-٩]\s*$/.test(l)) return false;
+  return HEAD_RE.test(l) || (BOOK_RE.test(l) && l.length <= 40);
+}
+function chunkPara(p){
+  const out = [], MAX = 320;
+  if (p.length <= MAX) return [p];
+  const sents = p.split(/(?<=[.!؟?۔؛:])\s+/);
+  let cur = "";
+  for (let s of sents){
+    while (s.length > MAX){                  // جملة طويلة جداً: قصّها عند مسافة
+      let cut = s.lastIndexOf(" ", MAX); if (cut < 60) cut = MAX;
+      if (cur){ out.push(cur); cur=""; }
+      out.push(s.slice(0,cut).trim()); s = s.slice(cut).trim();
+    }
+    if ((cur+" "+s).trim().length > MAX){ if (cur) out.push(cur); cur = s; }
+    else cur = (cur+" "+s).trim();
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+/* بداية الحواشي بالصفحة: سطر فاصل (_____) أو سطر بيبدأ بـ (١) بنص الصفحة التحتاني */
+function findFoot(lines){
+  const n = lines.length; if (n < 6) return n;
+  let at = n;
+  for (let i = Math.floor(n*0.3); i < n-1; i++){
+    if (/^[\s_\-–—=*.ـ]{4,}$/.test(lines[i]) && lines[i].replace(/\s/g,"").length >= 4){ at = i; break; }
+  }
+  if (at === n){
+    const re = /^\s*([\(\[][\d٠-٩۰-۹]{1,2}[\)\]]|[\d٠-٩۰-۹]{1,2}\s*[-–—])\s*\S/;
+    for (let i = Math.floor(n*0.5); i < n; i++){ if (re.test(lines[i])){ at = i; break; } }
+  }
+  return (n - at) > n*0.6 ? n : at;           // إذا طلع أكتر من 60% من الصفحة حواشي، غالباً غلط
+}
 function chunkText(raw){
-  let t = normalizeChars(raw.replace(/\r/g,"").replace(/\f/g,"\n\n"));
+  raw = raw.replace(/\r/g,"");
   // رؤوس وتذييلات الصفحات: سطر قصير بيتكرر 4 مرات أو أكثر
   const key = l => l.replace(/[\d٠-٩\s]+/g,"");
   const freq = {};
-  t.split("\n").forEach(l => { const k = key(l.trim()); if (k && k.length < 70) freq[k] = (freq[k]||0)+1; });
+  normalizeChars(raw).split("\n").forEach(l => { const k = key(l.trim()); if (k && k.length < 70) freq[k] = (freq[k]||0)+1; });
   const keep = l => {
     if (!l) return false;
     if (!new RegExp("[" + AR + "]").test(l) && l.length < 25) return false;      // أرقام صفحات/رموز/ضجيج لاتيني قصير
     const k = key(l); return !(k.length < 70 && freq[k] >= 4);
   };
-  const paras = t.split(/\n\s*\n/).map(p => p
-      .split("\n").map(l=>l.trim()).filter(keep)
-      .join(" ").replace(/\s+([.،؛؟!:])/g,"$1").replace(/\s{2,}/g," ").trim())
-    .filter(p => p.length > 1);
-  const out = [], MAX = 320;
-  for (const p of paras){
-    if (p.length <= MAX){ out.push(p); continue; }
-    const sents = p.split(/(?<=[.!؟?۔؛:])\s+/);
-    let cur = "";
-    for (let s of sents){
-      while (s.length > MAX){                  // جملة طويلة جداً: قصّها عند مسافة
-        let cut = s.lastIndexOf(" ", MAX); if (cut < 60) cut = MAX;
-        if (cur){ out.push(cur); cur=""; }
-        out.push(s.slice(0,cut).trim()); s = s.slice(cut).trim();
-      }
-      if ((cur+" "+s).trim().length > MAX){ if (cur) out.push(cur); cur = s; }
-      else cur = (cur+" "+s).trim();
+  const pages = raw.split("\f"), usePages = pages.length >= 5;   // بدون فواصل صفحات ما منقدر نحدد الحواشي
+  const out = [], foot = [], toc = [];
+  const emit = (text, isFoot) => {
+    text = text.replace(/\s+([.،؛؟!:])/g,"$1").replace(/\s{2,}/g," ").trim();
+    if (text.length > 1) chunkPara(text).forEach(c => { out.push(c); foot.push(isFoot); });
+  };
+  for (const pg of pages){
+    const lines = pg.split("\n");
+    const fi = usePages ? findFoot(lines) : lines.length;
+    const blocks = [[lines.slice(0,fi), false]];
+    if (fi < lines.length) blocks.push([lines.slice(fi), true]);
+    for (const [ls, isFoot] of blocks){
+      normalizeChars(ls.join("\n")).split(/\n\s*\n/).forEach(par => {
+        let buf = [];
+        for (const l0 of par.split("\n")){
+          const l = l0.trim(); if (!keep(l)) continue;
+          if (!isFoot && isHeading(l)){                       // العنوان بياخد مقطع لحاله وبينضاف للفهرس
+            emit(buf.join(" "), false); buf = [];
+            out.push(l.replace(/\s{2,}/g," ")); foot.push(false); toc.push({ i: out.length-1, t: l });
+            continue;
+          }
+          buf.push(l);
+        }
+        emit(buf.join(" "), isFoot);
+      });
     }
-    if (cur) out.push(cur);
   }
+  out.foot = foot; out.toc = toc;
   return out;
 }
 
@@ -192,7 +253,7 @@ function render(){
   R.innerHTML = "";
   for (let k=from; k<to; k++){
     const d = document.createElement("div");
-    d.className = "chunk" + (k<i?" past":"") + (k===i?" cur":"") + (state.marks.includes(k)?" mark":"");
+    d.className = "chunk" + (k<i?" past":"") + (k===i?" cur":"") + (state.marks.includes(k)?" mark":"") + (state.foot[k]?" foot"+(state.skip?" skipped":""):"") + (state.heads.has(k)?" head":"");
     d.textContent = c[k]; d.tabIndex = 0;
     d.onclick = () => go(k, state.playing);
     d.onkeydown = e => { if (e.key==="Enter") go(k, true); };
@@ -204,6 +265,26 @@ function render(){
   $("reader").style.fontSize = $("fs").value + "rem";
   const cur = R.querySelector(".cur"); if (cur) cur.scrollIntoView({block:"center", behavior:"smooth"});
   renderMarks();
+}
+function renderToc(){
+  const L = $("tocList"); L.innerHTML = "";
+  const n = state.chunks.length, q = $("tocQ").value.trim();
+  let items = state.toc, note = items.length ? "عناوين لقيتها: " + items.length : "";
+  if (!items.length){
+    items = []; for (let p=0; p<10; p++) items.push({ i: Math.floor(n*p/10), t: p ? p*10 + "% من الكتاب" : "بداية الكتاب" });
+    note = "ما لقيت عناوين فصول واضحة بالنص، فعملت نقاط انتقال كل 10%.";
+  }
+  const shown = (q ? items.filter(x => x.t.includes(q)) : items);
+  const cap = 400;
+  shown.slice(0, cap).forEach(x => {
+    const b = document.createElement("button");
+    b.append(x.t); const s = document.createElement("small"); s.textContent = "  " + Math.round(x.i/n*100) + "%"; b.appendChild(s);
+    b.onclick = () => { $("tocBox").classList.add("hide"); go(x.i, true); };
+    L.appendChild(b);
+  });
+  if (shown.length > cap) note += " (بعرض أول " + cap + "، استخدمي البحث)";
+  if (q && !shown.length) note = "ما في نتيجة.";
+  $("tocNote").textContent = note;
 }
 function renderMarks(){
   const M = $("marks"); M.innerHTML = "";
@@ -232,6 +313,11 @@ function loadVoices(){
 if ("speechSynthesis" in window){ loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 else say("متصفحك ما بيدعم القراءة الصوتية.", true);
 
+function step(k, dir){
+  const n = state.chunks.length; k = Math.max(0, Math.min(n-1, k));
+  while (state.skip && state.foot[k] && k+dir >= 0 && k+dir < n) k += dir;
+  return k;
+}
 function speak(){
   speechSynthesis.cancel();
   const my = ++state.token;
@@ -240,16 +326,20 @@ function speak(){
   if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
   u.rate = +$("rate").value;
   u.onend = () => { if (my!==state.token || !state.playing) return;
-    if (state.idx < state.chunks.length-1){ state.idx++; render(); saveSoon(); speak(); }
+    const nx = step(state.idx+1, 1);
+    if (nx !== state.idx && !(state.skip && state.foot[nx])){ state.idx = nx; render(); saveSoon(); speak(); }
     else stop(); };
   u.onerror = e => { if (my===state.token && e.error!=="interrupted" && e.error!=="canceled"){ say("تعذّرت القراءة: "+e.error, true); stop(); } };
   speechSynthesis.speak(u);
 }
-function play(){ state.playing = true; $("play").textContent="⏸ إيقاف"; speak(); }
+function play(){ state.idx = step(state.idx, 1);
+  if (state.skip && state.foot[state.idx]){ say("باقي الكتاب حواشي. شيلي علامة تخطّي الحواشي إذا بدك تقرأيها."); return; }
+  state.playing = true; $("play").textContent="⏸ إيقاف"; speak(); }
 function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; }
 function go(k, resume){
   k = Math.max(0, Math.min(state.chunks.length-1, k));
-  const was = resume; if (state.playing) { state.token++; speechSynthesis.cancel(); }
+  const was = resume;
+  if (state.playing){ state.token++; speechSynthesis.cancel(); if (!resume){ state.playing = false; $("play").textContent = "▶ اقرأ"; } }
   state.idx = k; render(); saveSoon();
   if (was) play();
 }
@@ -304,12 +394,16 @@ async function openBook(){
     const { title, text } = await fetchBook(id);
     const chunks = chunkText(text);
     if (chunks.length < 3) throw new Error("النص فاضي تقريباً. الكتاب ممكن يكون صور بدون OCR.");
-    Object.assign(state, { id, title, chunks, idx:0, marks:[] });
+    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], idx:0, marks:[] });
+    state.heads = new Set(state.toc.map(x => x.i));
     const p = await loadProgress(id);
     if (p){ state.idx = Math.min(p.idx||0, chunks.length-1); state.marks = p.marks||[]; }
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
-    say("جاهز: " + chunks.length + " مقطع." + (p ? " كملت من وين وقفت." : ""));
+    const nf = state.foot.filter(Boolean).length;
+    say("جاهز: " + chunks.length + " مقطع" + (nf ? " (منها " + nf + " حاشية)" : "") + "." + (p ? " كملت من وين وقفت." : ""));
+    $("tocQ").value = ""; renderToc();
+    $("tocBox").classList.toggle("hide", !!p);      // كتاب جديد: الفهرس مفتوح. كتاب كنتِ بنصه: مسكّر والزر موجود
     render(); saveSoon(true); loadRecent();
   }catch(e){
     const cors = e instanceof TypeError;
@@ -320,8 +414,12 @@ async function openBook(){
 $("load").onclick = openBook;
 $("url").onkeydown = e => { if (e.key==="Enter") openBook(); };
 $("play").onclick = () => state.playing ? stop() : play();
-$("prev").onclick = () => go(state.idx-1, state.playing);
-$("next").onclick = () => go(state.idx+1, state.playing);
+$("prev").onclick = () => go(step(state.idx-1, -1), state.playing);
+$("next").onclick = () => go(step(state.idx+1, 1), state.playing);
+$("tocBtn").onclick = () => { const b = $("tocBox"); b.classList.toggle("hide"); if (!b.classList.contains("hide")) renderToc(); };
+$("tocQ").oninput = renderToc;
+$("skipFoot").checked = state.skip;
+$("skipFoot").onchange = e => { state.skip = e.target.checked; try { localStorage.setItem("abr_skip", state.skip ? "1" : "0"); } catch(x){} if (state.id) render(); };
 $("seek").onchange = e => go(+e.target.value, state.playing);
 $("fs").onchange = () => { $("reader").style.fontSize = $("fs").value+"rem"; };
 $("rate").onchange = () => { if (state.playing) speak(); };

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>قارئ الكتب</title>
+<title>قارئ الكتب والمقالات</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Readex+Pro:wght@400;600&display=swap" rel="stylesheet">
@@ -33,6 +33,9 @@ button:disabled{opacity:.5;cursor:default}
 select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%}
 .msg{margin-top:10px;font-size:.9rem;color:var(--muted)}
 .msg.err{color:var(--warn)}
+.tabs{display:flex;gap:6px;margin-bottom:10px}
+.tabs button{flex:1}
+.tabs button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 #recent .item{display:flex;gap:6px;margin-top:6px}
 #recent .item .open{flex:1;text-align:right}
 #recent .item button:not(.open){padding:6px 10px;font-size:.85rem}
@@ -66,11 +69,15 @@ details.pg[open] > summary{margin-bottom:6px}
 </head>
 <body>
 <div class="wrap">
-  <h1>قارئ الكتب من أرشيف</h1>
+  <h1>قارئ الكتب والمقالات</h1>
 
   <div class="box">
+    <div class="tabs" role="tablist">
+      <button id="tabBook" class="on" role="tab">📖 كتاب من أرشيف</button>
+      <button id="tabArt" role="tab">📰 مقال من رابط</button>
+    </div>
     <div class="row">
-      <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="رابط الكتاب">
+      <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="الرابط">
       <button class="primary" id="load">افتح الكتاب</button>
     </div>
     <div class="msg" id="msg">يشتغل على الكتب المفتوحة فقط، مش المُعارة.</div>
@@ -124,7 +131,7 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+const state = { id:null, kind:"book", lang:"ar", title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
 try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
 const LS = "abr:";
 
@@ -357,7 +364,28 @@ function prefetch(pg){
 }
 
 /* ===== العرض ===== */
+function lbl(k){ return state.kind === "article" ? "مقطع " + (k+1) : "ص " + ((state.page[k] ?? 0) + 1); }
+function renderArticle(){
+  const R = $("reader"), c = state.chunks, i = state.idx;
+  const from = Math.max(0, i-3), to = Math.min(c.length, i+16);
+  R.innerHTML = "";
+  for (let k = from; k < to; k++){
+    const d = document.createElement("div");
+    d.className = "chunk" + (k<i?" past":"") + (k===i?" cur":"") + (state.marks.includes(k)?" mark":"") + (state.heads.has(k)?" head":"");
+    d.textContent = c[k]; d.tabIndex = 0;
+    d.onclick = () => go(k, state.playing);
+    d.onkeydown = e => { if (e.key==="Enter") go(k, true); };
+    R.appendChild(d);
+  }
+  $("seek").max = Math.max(0, c.length-1); $("seek").value = i;
+  $("posTxt").textContent = "مقطع " + (i+1) + " من " + c.length;
+  $("pct").textContent = Math.round(((i+1) / Math.max(1, c.length)) * 100) + "%";
+  R.style.fontSize = $("fs").value + "rem";
+  const cur = R.querySelector(".cur"); if (cur) cur.scrollIntoView({block:"center", behavior:"smooth"});
+  renderMarks();
+}
 function render(){
+  if (state.kind === "article"){ renderArticle(); return; }
   const R = $("reader"), c = state.chunks, i = state.idx, P = state.page;
   const cp = P[i] ?? 0, from = Math.max(0, cp-4), to = Math.min(state.pagesN-1, cp+12);
   R.innerHTML = "";
@@ -398,14 +426,14 @@ function renderToc(){
   const n = state.chunks.length, q = $("tocQ").value.trim();
   let items = state.toc, note = items.length ? "عناوين لقيتها: " + items.length : "";
   if (!items.length){
-    items = []; for (let p=0; p<10; p++) items.push({ i: Math.floor(n*p/10), t: p ? p*10 + "% من الكتاب" : "بداية الكتاب" });
+    items = []; for (let p=0; p<10; p++) items.push({ i: Math.floor(n*p/10), t: p ? p*10 + "% من " + (state.kind === "article" ? "المقال" : "الكتاب") : (state.kind === "article" ? "بداية المقال" : "بداية الكتاب") });
     note = "ما لقيت عناوين فصول واضحة بالنص، فعملت نقاط انتقال كل 10%.";
   }
   const shown = (q ? items.filter(x => x.t.includes(q)) : items);
   const cap = 400;
   shown.slice(0, cap).forEach(x => {
     const b = document.createElement("button");
-    b.append(x.t); const s = document.createElement("small"); s.textContent = "  ص " + ((state.page[x.i] ?? 0) + 1); b.appendChild(s);
+    b.append(x.t); const s = document.createElement("small"); s.textContent = "  " + lbl(x.i); b.appendChild(s);
     b.onclick = () => { $("tocBox").classList.add("hide"); go(x.i, true); };
     L.appendChild(b);
   });
@@ -417,7 +445,7 @@ function renderMarks(){
   const M = $("marks"); M.innerHTML = "";
   state.marks.slice().sort((a,b)=>a-b).forEach(k=>{
     const b = document.createElement("button");
-    b.textContent = "🔖 ص " + ((state.page[k] ?? 0) + 1);
+    b.textContent = "🔖 " + lbl(k);
     b.onclick = () => go(k, false);
     b.oncontextmenu = e => { e.preventDefault(); state.marks = state.marks.filter(x=>x!==k); saveSoon(true); render(); };
     b.title = "اضغط للانتقال، ضغطة مطوّلة/يمين لحذف العلامة";
@@ -464,7 +492,8 @@ function speakNow(my){
   if (state.useImg && imgReady()) prefetch(state.page[state.idx]);
   const u = new SpeechSynthesisUtterance(state.chunks[state.idx]);
   const vi = +$("voice").value, v = vi >= 0 ? state.voices[vi] : null;
-  if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
+  if (state.lang === "en"){ if (v && /^en/i.test(v.lang)){ u.voice = v; u.lang = v.lang; } else u.lang = "en-US"; }
+  else if (v){ u.voice = v; u.lang = v.lang; } else u.lang = "ar-SA";
   u.rate = +$("rate").value;
   u.onend = () => { if (my!==state.token || !state.playing) return;
     const nx = step(state.idx+1, 1);
@@ -490,11 +519,11 @@ let timer;
 function saveSoon(now){
   if (!state.id) return;
   const pos = toPos(state.idx), marks = state.marks.map(toPos);
-  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, page:pos[0], off:pos[1], pagesN:state.pagesN, marks, title:state.title, archived:(()=>{ try{ return !!JSON.parse(localStorage.getItem(LS+state.id)).archived; }catch(e){ return false; } })(), t:Date.now()}));
+  localStorage.setItem(LS+state.id, JSON.stringify({idx:state.idx, page:pos[0], off:pos[1], pagesN:state.pagesN, prog:(state.kind==="article"?state.idx:pos[0]), total:(state.kind==="article"?state.chunks.length:state.pagesN), marks, title:state.title, archived:(()=>{ try{ return !!JSON.parse(localStorage.getItem(LS+state.id)).archived; }catch(e){ return false; } })(), t:Date.now()}));
   if (!sb) return;
   clearTimeout(timer);
   timer = setTimeout(async () => {
-    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:pos[0], page:pos[0], page_off:pos[1], total_chunks:state.pagesN, bookmarks:marks, updated_at:new Date().toISOString() });
+    const { error } = await sb.from("book_progress").upsert({ book_id:state.id, title:state.title, chunk_index:(state.kind==="article"?state.idx:pos[0]), page:pos[0], page_off:pos[1], total_chunks:(state.kind==="article"?state.chunks.length:state.pagesN), bookmarks:marks, updated_at:new Date().toISOString() });
     if (error) console.warn("Supabase:", error.message);
   }, now?0:1500);
 }
@@ -512,20 +541,24 @@ async function loadRecent(){
   const R = $("recent"); R.innerHTML = "";
   let items = [];
   if (sb){
-    const { data } = await sb.from("book_progress").select("book_id,title,page,total_chunks,archived").order("updated_at",{ascending:false}).limit(60);
-    items = (data||[]).map(d => ({ id:d.book_id, title:d.title, archived:!!d.archived, pct: d.total_chunks ? Math.round(((d.page||0)+1)/d.total_chunks*100) : null }));
+    const { data } = await sb.from("book_progress").select("book_id,title,chunk_index,total_chunks,archived").order("updated_at",{ascending:false}).limit(60);
+    items = (data||[]).map(d => ({ id:d.book_id, title:d.title, archived:!!d.archived, pct: d.total_chunks ? Math.round(((d.chunk_index||0)+1)/d.total_chunks*100) : null }));
   } else {
     for (let i=0;i<localStorage.length;i++){ const k = localStorage.key(i);
       if (k.startsWith(LS)){ try{ const p = JSON.parse(localStorage.getItem(k));
-        items.push({ id:k.slice(LS.length), title:p.title, t:p.t, archived:!!p.archived, pct: p.pagesN ? Math.round(((p.page||0)+1)/p.pagesN*100) : null }); }catch(e){} } }
+        items.push({ id:k.slice(LS.length), title:p.title, t:p.t, archived:!!p.archived, pct: p.total ? Math.round(((p.prog||0)+1)/p.total*100) : null }); }catch(e){} } }
     items.sort((a,b)=>(b.t||0)-(a.t||0));
   }
   const arch = items.filter(x => x.archived), live = items.filter(x => !x.archived);
   const show = (list, isArch) => list.forEach(it => {
     const row = document.createElement("div"); row.className = "item";
-    const open = document.createElement("button"); open.className = "open"; open.append(it.title || it.id);
+    const open = document.createElement("button"); open.className = "open"; open.append((it.id.startsWith("web:") ? "📰 " : "📖 ") + (it.title || it.id));
     if (it.pct != null){ const s = document.createElement("small"); s.textContent = "وصلت " + it.pct + "%"; open.appendChild(s); }
-    open.onclick = () => { $("url").value = it.id; openBook(); };
+    open.onclick = () => {
+      if (it.id.startsWith("web:")){ setMode("article"); $("url").value = it.id.slice(4); }
+      else { setMode("book"); $("url").value = it.id; }
+      openBook();
+    };
     const ar = document.createElement("button"); ar.textContent = isArch ? "↩ استرجاع" : "🗂 أرشفة"; ar.onclick = () => archiveBook(it.id, !isArch);
     const del = document.createElement("button"); del.textContent = "🗑 حذف"; del.onclick = () => deleteBook(it.id, it.title || it.id);
     row.append(open, ar, del); R.appendChild(row);
@@ -556,6 +589,7 @@ async function deleteBook(id, title){
   }
   try { localStorage.removeItem(LS+id); } catch(e){}
   if (sb){
+    if (id.startsWith("web:")) await sb.from("articles").delete().eq("book_id", id);   // لو الجدول مش موجود بنتجاهل الخطأ
     const a = await sb.from("book_pages").delete().eq("book_id", id);
     const b = await sb.from("book_progress").delete().eq("book_id", id);
     const err = a.error || b.error;
@@ -564,8 +598,90 @@ async function deleteBook(id, title){
   say("انمسح «" + title + "» من الداتابيز."); loadRecent();
 }
 
+
+/* ===== وضع المقال: نفس القارئ بس النص من رابط ويب ===== */
+let mode = "book";
+function setMode(m){
+  mode = m;
+  $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article");
+  $("url").placeholder = m === "book" ? "الصق رابط الكتاب من archive.org" : "الصق رابط المقال";
+  $("load").textContent = m === "book" ? "افتح الكتاب" : "افتح المقال";
+  say(m === "book" ? "يشتغل على الكتب المفتوحة فقط، مش المُعارة."
+                   : "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ.");
+}
+function openBook(){ return mode === "article" ? openArticle() : openArchiveBook(); }
+function detectLang(chunks){
+  const t = chunks.slice(0, 40).join(" ").slice(0, 3000);
+  const ar = (t.match(/[\u0600-\u06FF]/g) || []).length, la = (t.match(/[A-Za-z]/g) || []).length;
+  return la > ar ? "en" : "ar";
+}
+function buildArticle(blocks){
+  const s = makeSink();
+  const web = t => t.replace(/[«»"“”„]/g," ").replace(/\[\s*[\d٠-٩]+\s*\]/g," ").replace(/\s{2,}/g," ").trim();
+  for (const b of blocks){
+    const x = web(b.x || ""); if (x.length < 2) continue;
+    if (b.t === "h"){ s.out.push(x); s.foot.push(false); s.page.push(0); s.toc.push({ i: s.out.length-1, t: x }); }
+    else emitTo(s, x, false);
+  }
+  return s;
+}
+async function callArticle(url){
+  const key = appKey(); if (!key) throw new Error("لازم مفتاح التطبيق.");
+  let r;
+  try {
+    r = await fetch(SUPABASE_URL + "/functions/v1/extract-article", {
+      method:"POST", headers:{ "Content-Type":"application/json", "x-app-key":key, "apikey":SUPABASE_KEY }, body: JSON.stringify({ url })
+    });
+  } catch(e){ throw new Error("ما قدرت أوصل للـ Edge Function اسمها extract-article. تأكدي إنها منشورة وإن Verify JWT مطفي."); }
+  let d = {}; try { d = await r.json(); } catch(e){}
+  if (r.status === 404) throw new Error("الـ function اسمها extract-article مش موجودة بمشروعك (404).");
+  if (r.status === 401){
+    if (d.error){ localStorage.removeItem("abr_appkey"); throw new Error("مفتاح التطبيق غلط. اضغطي من جديد واكتبيه."); }
+    throw new Error("Supabase رفض الطلب (401): طفّي Verify JWT للـ function. " + (d.message || ""));
+  }
+  if (!r.ok || !d.blocks) throw new Error(d.error || d.message || ("فشل جلب المقال (" + r.status + ")"));
+  return d;
+}
+async function openArticle(){
+  let u = $("url").value.trim();
+  if (!u){ say("الصقي رابط المقال.", true); return; }
+  if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+  try { new URL(u); } catch(e){ say("الرابط مش مفهوم.", true); return; }
+  const id = "web:" + u;
+  stop(); $("load").disabled = true; say("عم أجيب المقال...");
+  try{
+    let rec = null;
+    if (sb){ const { data } = await sb.from("articles").select("title,blocks").eq("book_id", id).maybeSingle(); if (data) rec = data; }
+    if (!rec){
+      rec = await callArticle(u);
+      if (sb) sb.from("articles").upsert({ book_id:id, title:rec.title, blocks:rec.blocks, updated_at:new Date().toISOString() })
+        .then(({ error }) => { if (error) console.warn("Supabase articles:", error.message); });
+    }
+    const s = buildArticle(rec.blocks);
+    if (s.out.length < 2) throw new Error("النص المستخرج قصير جداً.");
+    const title = rec.title || u;
+    Object.assign(state, { id, kind:"article", title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
+      openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
+    state.heads = new Set(state.toc.map(x => x.i));
+    const p = await loadProgress(id);
+    if (p){
+      state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
+      state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
+    }
+    $("imgNow").classList.add("hide");
+    $("bookTitle").textContent = title;
+    ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
+    say("المقال: " + state.chunks.length + " مقطع." + (state.lang === "en" ? " (نصه إنجليزي، فبينقرأ بصوت إنجليزي من جهازك.)" : "") + (p ? " كملت من وين وقفت." : ""));
+    $("tocQ").value = ""; renderToc();
+    $("tocBox").classList.toggle("hide", !!p || !state.toc.length);
+    render(); saveSoon(true); loadRecent();
+  }catch(e){
+    say(e.message, true);
+  }finally{ $("load").disabled = false; }
+}
+
 /* ===== فتح كتاب ===== */
-async function openBook(){
+async function openArchiveBook(){
   const id = parseId($("url").value);
   if (!id){ say("الرابط مش مفهوم. الصق رابط صفحة الكتاب من archive.org.", true); return; }
   stop(); $("load").disabled = true; say("عم أجيب الكتاب...");
@@ -575,7 +691,7 @@ async function openBook(){
     const imgOnly = true;
     const chunks = Array.from({ length: imagecount }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت من الصورة)");
     chunks.foot = chunks.map(() => false); chunks.toc = []; chunks.page = chunks.map((_, k) => k); chunks.pagesN = imagecount;
-    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, idx:0, marks:[],
+    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, kind:"book", lang:"ar", idx:0, marks:[],
       openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
     const p = await loadProgress(id);
@@ -588,7 +704,7 @@ async function openBook(){
       state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
       state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
     }
-    state.useImg = true; $("imgNow").disabled = false;
+    state.useImg = true; $("imgNow").disabled = false; $("imgNow").classList.remove("hide");
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
     say("الكتاب فيه " + imagecount + " صفحة، وكل صفحة بتنقرأ من صورتها (بدون نص أرشيف)." + (p ? " كملت من وين وقفت." : ""));
@@ -601,6 +717,13 @@ async function openBook(){
   }finally{ $("load").disabled = false; }
 }
 
+$("tabBook").onclick = () => setMode("book");
+$("tabArt").onclick = () => setMode("article");
+$("url").addEventListener("input", () => {
+  const v = $("url").value.trim();
+  if (/^(https?:\/\/)?(www\.)?archive\.org\//i.test(v)){ if (mode !== "book") setMode("book"); }
+  else if (/^https?:\/\//i.test(v) && mode !== "article") setMode("article");
+});
 $("load").onclick = openBook;
 $("url").onkeydown = e => { if (e.key==="Enter") openBook(); };
 $("play").onclick = () => state.playing ? stop() : play();

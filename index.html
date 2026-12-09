@@ -91,8 +91,10 @@ details.pg[open] > summary{margin-bottom:6px}
         <select id="fs"><option value="1.1">صغير</option><option value="1.35" selected>متوسط</option><option value="1.7">كبير</option><option value="2.1">كبير جداً</option></select>
       </label>
       <button id="tocBtn">📑 الفهرس</button>
+      <button id="srcBtn">🔗 المصدر الأصلي</button>
       <button id="mark">🔖 علّم هالمكان</button>
       <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
+      <label class="msg" style="margin:0"><input type="checkbox" id="bgPlay"> 🔊 كمّلي والشاشة مطفية (تجريبي)</label>
       <button id="imgNow">🖼 هالصفحة من الصورة</button>
       <div class="msg" id="imgMsg" style="width:100%;margin-top:4px"></div>
     </div>
@@ -489,6 +491,7 @@ function speak(){
   speakNow(my);
 }
 function speakNow(my){
+  lastSpeak = Date.now(); updateMedia();
   if (state.useImg && imgReady()) prefetch(state.page[state.idx]);
   const u = new SpeechSynthesisUtterance(state.chunks[state.idx]);
   const vi = +$("voice").value, v = vi >= 0 ? state.voices[vi] : null;
@@ -504,8 +507,55 @@ function speakNow(my){
 }
 function play(){ state.idx = step(state.idx, 1);
   if (state.skip && state.foot[state.idx]){ say("باقي الكتاب حواشي. شيلي علامة تخطّي الحواشي إذا بدك تقرأيها."); return; }
-  state.playing = true; $("play").textContent="⏸ إيقاف"; speak(); }
-function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; }
+  state.playing = true; $("play").textContent="⏸ إيقاف"; bgOn(); speak(); }
+function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; bgOff(); }
+
+/* ===== وضع الخلفية (تجريبي): صوت صامت + أزرار قفل الشاشة + مراقب بيعيد القراءة إذا وقفت ===== */
+let keepAudio = null, bgWanted = true, lastSpeak = 0;
+try { bgWanted = localStorage.getItem("abr_bg") !== "0"; } catch(e){}
+function silentUrl(){
+  const sr = 8000, n = sr, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o+i, s.charCodeAt(i)); };
+  w(0,"RIFF"); v.setUint32(4, 36+n, true); w(8,"WAVE"); w(12,"fmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,"data"); v.setUint32(40,n,true);
+  for (let i = 0; i < n; i++) v.setUint8(44+i, 128 + (i % 2));          // صمت تقريباً (فرق 1 من 128)
+  return URL.createObjectURL(new Blob([buf], { type:"audio/wav" }));
+}
+function updateMedia(){
+  if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
+  try { navigator.mediaSession.metadata = new MediaMetadata({ title: state.title || "قارئ الكتب", artist: lbl(state.idx) }); } catch(e){}
+}
+function bgOn(){
+  if (!bgWanted) return;
+  try {
+    if (!keepAudio){ keepAudio = new Audio(silentUrl()); keepAudio.loop = true; }
+    keepAudio.play().catch(() => {});
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
+    updateMedia();
+  } catch(e){}
+}
+function bgOff(){
+  try { if (keepAudio) keepAudio.pause(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; } catch(e){}
+}
+if ("mediaSession" in navigator){
+  const ms = navigator.mediaSession, t = (a, f) => { try { ms.setActionHandler(a, f); } catch(e){} };
+  t("play", () => { if (state.id && !state.playing) play(); });
+  t("pause", () => stop());
+  t("nexttrack", () => $("next").onclick());
+  t("previoustrack", () => $("prev").onclick());
+}
+// إذا الجهاز أو المتصفح قطع الصوت بصمت أثناء الخلفية، منعيد المحاولة
+setInterval(() => {
+  if (!state.playing || !state.id) return;
+  const pg = state.page[state.idx];
+  if (state.busy.has(pg)) return;                                         // عم ننتظر قراءة صفحة من الصورة
+  if (speechSynthesis.speaking || speechSynthesis.pending) return;
+  if (Date.now() - lastSpeak < 4000) return;
+  speak();
+}, 4000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.playing && !speechSynthesis.speaking && !speechSynthesis.pending) speak();
+});
 function go(k, resume){
   k = Math.max(0, Math.min(state.chunks.length-1, k));
   const was = resume;
@@ -549,6 +599,7 @@ async function loadRecent(){
         items.push({ id:k.slice(LS.length), title:p.title, t:p.t, archived:!!p.archived, pct: p.total ? Math.round(((p.prog||0)+1)/p.total*100) : null }); }catch(e){} } }
     items.sort((a,b)=>(b.t||0)-(a.t||0));
   }
+  items = items.filter(x => x.id.startsWith("web:") === (mode === "article"));   // التبويب الحالي بس
   const arch = items.filter(x => x.archived), live = items.filter(x => !x.archived);
   const show = (list, isArch) => list.forEach(it => {
     const row = document.createElement("div"); row.className = "item";
@@ -563,6 +614,7 @@ async function loadRecent(){
     const del = document.createElement("button"); del.textContent = "🗑 حذف"; del.onclick = () => deleteBook(it.id, it.title || it.id);
     row.append(open, ar, del); R.appendChild(row);
   });
+  if (!items.length){ const e = document.createElement("div"); e.className = "msg"; e.textContent = mode === "article" ? "ما في مقالات لسا." : "ما في كتب لسا."; R.appendChild(e); }
   show(live.slice(0,10), false);
   if (arch.length){
     const t = document.createElement("button"); t.className = "toggleArch";
@@ -608,6 +660,7 @@ function setMode(m){
   $("load").textContent = m === "book" ? "افتح الكتاب" : "افتح المقال";
   say(m === "book" ? "يشتغل على الكتب المفتوحة فقط، مش المُعارة."
                    : "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ.");
+  loadRecent();
 }
 function openBook(){ return mode === "article" ? openArticle() : openArchiveBook(); }
 function detectLang(chunks){
@@ -736,6 +789,14 @@ $("imgNow").onclick = async () => {
   const pg = state.page[state.idx]; say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
   try { await extractPage(pg); say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); } catch(e){ say(e.message, true); }
 };
+$("srcBtn").onclick = () => {
+  if (!state.id) return;
+  const u = state.kind === "article" ? state.id.slice(4)
+          : "https://archive.org/details/" + encodeURIComponent(state.id) + (imgReady() ? "/page/n" + (state.page[state.idx] ?? 0) : "");
+  window.open(u, "_blank", "noopener");
+};
+$("bgPlay").checked = bgWanted;
+$("bgPlay").onchange = e => { bgWanted = e.target.checked; try { localStorage.setItem("abr_bg", bgWanted ? "1" : "0"); } catch(x){} if (!bgWanted) bgOff(); else if (state.playing) bgOn(); };
 $("skipFoot").checked = state.skip;
 $("skipFoot").onchange = e => { state.skip = e.target.checked; try { localStorage.setItem("abr_skip", state.skip ? "1" : "0"); } catch(x){} if (state.id) render(); };
 $("seek").onchange = e => go(+e.target.value, state.playing);

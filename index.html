@@ -94,6 +94,7 @@ details.pg[open] > summary{margin-bottom:6px}
       <button id="srcBtn">🔗 المصدر الأصلي</button>
       <button id="mark">🔖 علّم هالمكان</button>
       <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
+      <label class="msg" style="margin:0"><input type="checkbox" id="wakePlay"> ☀️ ابقي الشاشة شغّالة أثناء القراءة</label>
       <label class="msg" style="margin:0"><input type="checkbox" id="bgPlay"> 🔊 كمّلي والشاشة مطفية (تجريبي)</label>
       <button id="imgNow">🖼 هالصفحة من الصورة</button>
       <div class="msg" id="imgMsg" style="width:100%;margin-top:4px"></div>
@@ -507,8 +508,22 @@ function speakNow(my){
 }
 function play(){ state.idx = step(state.idx, 1);
   if (state.skip && state.foot[state.idx]){ say("باقي الكتاب حواشي. شيلي علامة تخطّي الحواشي إذا بدك تقرأيها."); return; }
-  state.playing = true; $("play").textContent="⏸ إيقاف"; bgOn(); speak(); }
-function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; bgOff(); }
+  state.playing = true; $("play").textContent="⏸ إيقاف"; bgOn(); wakeOn(); speak(); }
+function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; bgOff(); wakeOff(); }
+
+/* ===== إبقاء الشاشة شغّالة أثناء القراءة (Screen Wake Lock) ===== */
+let wakeLock = null, wakeWanted = true;
+try { wakeWanted = localStorage.getItem("abr_wake") !== "0"; } catch(e){}
+async function wakeOn(){
+  if (!wakeWanted || !navigator.wakeLock) return;
+  try {
+    if (wakeLock && !wakeLock.released) return;
+    wakeLock = await navigator.wakeLock.request("screen");
+  } catch(e){ say("ما قدرت أبقي الشاشة شغّالة: " + (e.message || e.name) + " (ممكن توفير البطارية شغّال).", true); }
+}
+function wakeOff(){ try { if (wakeLock){ wakeLock.release(); wakeLock = null; } } catch(e){} }
+// المتصفح بيفك القفل لما الصفحة تروح للخلفية، فبنرجع نطلبه لما ترجع
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state.playing) wakeOn(); });
 
 /* ===== وضع الخلفية (تجريبي): صوت صامت + أزرار قفل الشاشة + مراقب بيعيد القراءة إذا وقفت ===== */
 let keepAudio = null, bgWanted = true, lastSpeak = 0;
@@ -795,6 +810,9 @@ $("srcBtn").onclick = () => {
           : "https://archive.org/details/" + encodeURIComponent(state.id) + (imgReady() ? "/page/n" + (state.page[state.idx] ?? 0) : "");
   window.open(u, "_blank", "noopener");
 };
+$("wakePlay").checked = wakeWanted;
+if (!navigator.wakeLock){ $("wakePlay").disabled = true; const lab = $("wakePlay").parentElement; if (lab) lab.title = "متصفحك ما بيدعم هالخاصية"; }
+$("wakePlay").onchange = e => { wakeWanted = e.target.checked; try { localStorage.setItem("abr_wake", wakeWanted ? "1" : "0"); } catch(x){} if (!wakeWanted) wakeOff(); else if (state.playing) wakeOn(); };
 $("bgPlay").checked = bgWanted;
 $("bgPlay").onchange = e => { bgWanted = e.target.checked; try { localStorage.setItem("abr_bg", bgWanted ? "1" : "0"); } catch(x){} if (!bgWanted) bgOff(); else if (state.playing) bgOn(); };
 $("skipFoot").checked = state.skip;

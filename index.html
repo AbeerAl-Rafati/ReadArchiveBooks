@@ -56,6 +56,7 @@ details.pg[open] > summary{margin-bottom:6px}
 #tocList{max-height:50vh;overflow:auto;margin-top:8px}
 #tocList button{display:block;width:100%;text-align:right;margin-top:5px}
 #tocList small{color:var(--muted)}
+input[type=number]{width:84px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
 .chunk.mark::after{content:" 🔖"}
 .dock{position:fixed;inset:auto 0 0 0;background:var(--panel);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px))}
 .dock .in{max-width:760px;margin:0 auto}
@@ -73,8 +74,9 @@ details.pg[open] > summary{margin-bottom:6px}
 
   <div class="box">
     <div class="tabs" role="tablist">
-      <button id="tabBook" class="on" role="tab">📖 كتاب من أرشيف</button>
-      <button id="tabArt" role="tab">📰 مقال من رابط</button>
+      <button id="tabBook" class="on" role="tab">📖 كتاب أرشيف</button>
+      <button id="tabArt" role="tab">📰 مقال</button>
+      <button id="tabPdf" role="tab">📄 PDF</button>
     </div>
     <div class="row">
       <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="الرابط">
@@ -95,7 +97,9 @@ details.pg[open] > summary{margin-bottom:6px}
       <button id="mark">🔖 علّم هالمكان</button>
       <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
       <label class="msg" style="margin:0"><input type="checkbox" id="wakePlay"> ☀️ ابقي الشاشة شغّالة أثناء القراءة</label>
-      <label class="msg" style="margin:0"><input type="checkbox" id="bgPlay"> 🔊 كمّلي والشاشة مطفية (تجريبي)</label>
+      <label class="msg hide" id="pdfModeBox" style="margin:0">طريقة قراءة الـ PDF
+        <select id="pdfMode"><option value="text">النص المدمج بالملف</option><option value="image">الصورة (Gemini)</option></select>
+      </label>
       <button id="imgNow">🖼 هالصفحة من الصورة</button>
       <div class="msg" id="imgMsg" style="width:100%;margin-top:4px"></div>
     </div>
@@ -116,6 +120,13 @@ details.pg[open] > summary{margin-bottom:6px}
     <input type="range" id="seek" min="0" max="0" value="0" aria-label="الموضع في الكتاب">
     <div class="pos"><span id="posTxt"></span><span id="pct"></span></div>
     <div class="ctl">
+      <label>اذهبي لـ <span id="goLbl">صفحة</span>
+        <input type="number" id="goPage" min="1" inputmode="numeric" aria-label="رقم الصفحة">
+      </label>
+      <button id="goBtn">اذهب وابدأي</button>
+      <button id="goStart">⏮ من البداية</button>
+    </div>
+    <div class="ctl">
       <button id="prev" aria-label="السابق">⏮</button>
       <button class="primary" id="play">▶ اقرأ</button>
       <button id="next" aria-label="التالي">⏭</button>
@@ -134,7 +145,7 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, kind:"book", lang:"ar", title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+const state = { id:null, kind:"book", lang:"ar", pdfMode:"text", title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
 try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
 const LS = "abr:";
 
@@ -298,13 +309,13 @@ function appKey(){
   if (!k){ k = (prompt("اكتبي مفتاح التطبيق (APP_KEY اللي حطيتيه بـ Supabase):") || "").trim(); if (k) localStorage.setItem("abr_appkey", k); }
   return k;
 }
-async function callExtractOnce(id, leaf){
+async function callExtractOnce(id, leaf, payload){
   const key = appKey(); if (!key) throw new Error("لازم مفتاح التطبيق.");
   let r;
   try {
     r = await fetch(SUPABASE_URL + "/functions/v1/extract-page", {
       method:"POST", headers:{ "Content-Type":"application/json", "x-app-key":key, "apikey":SUPABASE_KEY },
-      body: JSON.stringify({ id, leaf })
+      body: JSON.stringify(payload || { id, leaf })
     });
   } catch(e){
     throw new Error("ما قدرت أوصل للـ Edge Function. تأكدي إنها اسمها extract-page بالضبط ومنشورة، وإن Verify JWT مطفي (أحياناً بيرجع يشتغل بعد تعديل الكود).");
@@ -324,28 +335,29 @@ async function callExtractOnce(id, leaf){
   }
   return d.text;
 }
-async function callExtract(id, leaf){
-  try { return await callExtractOnce(id, leaf); }
+async function callExtract(id, leaf, payload){
+  try { return await callExtractOnce(id, leaf, payload); }
   catch(e){
     if (!e.retry) throw e;
     say("Gemini مشغول، عم أعيد المحاولة بعد شوي...");
     await new Promise(r => setTimeout(r, 7000));
-    return await callExtractOnce(id, leaf);
+    return await callExtractOnce(id, leaf, payload);
   }
 }
-function extractPage(pg){
-  if (state.imgDone.has(pg)) return Promise.resolve();
+function extractPage(pg, force){
+  if (!force && state.imgDone.has(pg)) return Promise.resolve();
   if (state.busy.has(pg)) return state.busy.get(pg);
   const bookId = state.id;
   const pr = (async () => {
-    let text = state.cache.get(pg);
+    let text = force ? null : state.cache.get(pg);
     if (text == null){
-      text = await callExtract(bookId, pg);
+      text = state.kind === "pdf" ? await pdfExtract(pg) : await callExtract(bookId, pg);
       if (state.id !== bookId) return;
       if (sb) sb.from("book_pages").upsert({ book_id:bookId, leaf:pg, text, updated_at:new Date().toISOString() }).then(({error}) => { if (error) console.warn("Supabase pages:", error.message); });
     }
     if (state.id !== bookId) return;
     if (!applyPage(pg, text)) throw new Error("النص المستخلص فاضي.");
+    if (state.kind === "pdf"){ const real = state.chunks.filter(c => !c.startsWith("⏳")); if (real.length) state.lang = detectLang(real); }
     render(); saveSoon();
   })().finally(() => state.busy.delete(pg));
   state.busy.set(pg, pr);
@@ -387,7 +399,23 @@ function renderArticle(){
   const cur = R.querySelector(".cur"); if (cur) cur.scrollIntoView({block:"center", behavior:"smooth"});
   renderMarks();
 }
+function updateGo(){
+  const art = state.kind === "article", total = art ? state.chunks.length : state.pagesN;
+  $("goLbl").textContent = art ? "مقطع" : "صفحة";
+  $("goPage").placeholder = "1-" + total; $("goPage").max = total;
+}
+function goToNumber(n){
+  if (!state.id) return;
+  const art = state.kind === "article", total = art ? state.chunks.length : state.pagesN;
+  if (n === undefined) n = parseInt($("goPage").value, 10);
+  if (!(n >= 1 && n <= total)){ say("اكتبي رقم من 1 لـ " + total + ".", true); return; }
+  let k = art ? n-1 : state.page.indexOf(n-1);
+  if (k < 0) k = Math.max(0, state.page.findIndex(x => x >= n-1));
+  $("goPage").value = "";
+  go(k, true);
+}
 function render(){
+  updateGo();
   if (state.kind === "article"){ renderArticle(); return; }
   const R = $("reader"), c = state.chunks, i = state.idx, P = state.page;
   const cp = P[i] ?? 0, from = Math.max(0, cp-4), to = Math.min(state.pagesN-1, cp+12);
@@ -492,7 +520,6 @@ function speak(){
   speakNow(my);
 }
 function speakNow(my){
-  lastSpeak = Date.now(); updateMedia();
   if (state.useImg && imgReady()) prefetch(state.page[state.idx]);
   const u = new SpeechSynthesisUtterance(state.chunks[state.idx]);
   const vi = +$("voice").value, v = vi >= 0 ? state.voices[vi] : null;
@@ -508,8 +535,8 @@ function speakNow(my){
 }
 function play(){ state.idx = step(state.idx, 1);
   if (state.skip && state.foot[state.idx]){ say("باقي الكتاب حواشي. شيلي علامة تخطّي الحواشي إذا بدك تقرأيها."); return; }
-  state.playing = true; $("play").textContent="⏸ إيقاف"; bgOn(); wakeOn(); speak(); }
-function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; bgOff(); wakeOff(); }
+  state.playing = true; $("play").textContent="⏸ إيقاف"; wakeOn(); speak(); }
+function stop(){ state.playing = false; state.token++; speechSynthesis.cancel(); $("play").textContent="▶ اقرأ"; wakeOff(); }
 
 /* ===== إبقاء الشاشة شغّالة أثناء القراءة (Screen Wake Lock) ===== */
 let wakeLock = null, wakeWanted = true;
@@ -525,52 +552,6 @@ function wakeOff(){ try { if (wakeLock){ wakeLock.release(); wakeLock = null; } 
 // المتصفح بيفك القفل لما الصفحة تروح للخلفية، فبنرجع نطلبه لما ترجع
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.playing) wakeOn(); });
 
-/* ===== وضع الخلفية (تجريبي): صوت صامت + أزرار قفل الشاشة + مراقب بيعيد القراءة إذا وقفت ===== */
-let keepAudio = null, bgWanted = true, lastSpeak = 0;
-try { bgWanted = localStorage.getItem("abr_bg") !== "0"; } catch(e){}
-function silentUrl(){
-  const sr = 8000, n = sr, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
-  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o+i, s.charCodeAt(i)); };
-  w(0,"RIFF"); v.setUint32(4, 36+n, true); w(8,"WAVE"); w(12,"fmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
-  v.setUint32(24,sr,true); v.setUint32(28,sr,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,"data"); v.setUint32(40,n,true);
-  for (let i = 0; i < n; i++) v.setUint8(44+i, 128 + (i % 2));          // صمت تقريباً (فرق 1 من 128)
-  return URL.createObjectURL(new Blob([buf], { type:"audio/wav" }));
-}
-function updateMedia(){
-  if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
-  try { navigator.mediaSession.metadata = new MediaMetadata({ title: state.title || "قارئ الكتب", artist: lbl(state.idx) }); } catch(e){}
-}
-function bgOn(){
-  if (!bgWanted) return;
-  try {
-    if (!keepAudio){ keepAudio = new Audio(silentUrl()); keepAudio.loop = true; }
-    keepAudio.play().catch(() => {});
-    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
-    updateMedia();
-  } catch(e){}
-}
-function bgOff(){
-  try { if (keepAudio) keepAudio.pause(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; } catch(e){}
-}
-if ("mediaSession" in navigator){
-  const ms = navigator.mediaSession, t = (a, f) => { try { ms.setActionHandler(a, f); } catch(e){} };
-  t("play", () => { if (state.id && !state.playing) play(); });
-  t("pause", () => stop());
-  t("nexttrack", () => $("next").onclick());
-  t("previoustrack", () => $("prev").onclick());
-}
-// إذا الجهاز أو المتصفح قطع الصوت بصمت أثناء الخلفية، منعيد المحاولة
-setInterval(() => {
-  if (!state.playing || !state.id) return;
-  const pg = state.page[state.idx];
-  if (state.busy.has(pg)) return;                                         // عم ننتظر قراءة صفحة من الصورة
-  if (speechSynthesis.speaking || speechSynthesis.pending) return;
-  if (Date.now() - lastSpeak < 4000) return;
-  speak();
-}, 4000);
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.playing && !speechSynthesis.speaking && !speechSynthesis.pending) speak();
-});
 function go(k, resume){
   k = Math.max(0, Math.min(state.chunks.length-1, k));
   const was = resume;
@@ -614,22 +595,22 @@ async function loadRecent(){
         items.push({ id:k.slice(LS.length), title:p.title, t:p.t, archived:!!p.archived, pct: p.total ? Math.round(((p.prog||0)+1)/p.total*100) : null }); }catch(e){} } }
     items.sort((a,b)=>(b.t||0)-(a.t||0));
   }
-  items = items.filter(x => x.id.startsWith("web:") === (mode === "article"));   // التبويب الحالي بس
+  items = items.filter(x => kindOf(x.id) === mode);   // التبويب الحالي بس
   const arch = items.filter(x => x.archived), live = items.filter(x => !x.archived);
   const show = (list, isArch) => list.forEach(it => {
     const row = document.createElement("div"); row.className = "item";
-    const open = document.createElement("button"); open.className = "open"; open.append((it.id.startsWith("web:") ? "📰 " : "📖 ") + (it.title || it.id));
+    const open = document.createElement("button"); open.className = "open"; open.append(KIND_ICON[kindOf(it.id)] + (it.title || it.id));
     if (it.pct != null){ const s = document.createElement("small"); s.textContent = "وصلت " + it.pct + "%"; open.appendChild(s); }
     open.onclick = () => {
-      if (it.id.startsWith("web:")){ setMode("article"); $("url").value = it.id.slice(4); }
-      else { setMode("book"); $("url").value = it.id; }
+      const k = kindOf(it.id);
+      setMode(k); $("url").value = k === "book" ? it.id : it.id.slice(4);
       openBook();
     };
     const ar = document.createElement("button"); ar.textContent = isArch ? "↩ استرجاع" : "🗂 أرشفة"; ar.onclick = () => archiveBook(it.id, !isArch);
     const del = document.createElement("button"); del.textContent = "🗑 حذف"; del.onclick = () => deleteBook(it.id, it.title || it.id);
     row.append(open, ar, del); R.appendChild(row);
   });
-  if (!items.length){ const e = document.createElement("div"); e.className = "msg"; e.textContent = mode === "article" ? "ما في مقالات لسا." : "ما في كتب لسا."; R.appendChild(e); }
+  if (!items.length){ const e = document.createElement("div"); e.className = "msg"; e.textContent = mode === "article" ? "ما في مقالات لسا." : mode === "pdf" ? "ما في ملفات PDF لسا." : "ما في كتب لسا."; R.appendChild(e); }
   show(live.slice(0,10), false);
   if (arch.length){
     const t = document.createElement("button"); t.className = "toggleArch";
@@ -668,16 +649,25 @@ async function deleteBook(id, title){
 
 /* ===== وضع المقال: نفس القارئ بس النص من رابط ويب ===== */
 let mode = "book";
+const kindOf = id => id.startsWith("web:") ? "article" : id.startsWith("pdf:") ? "pdf" : "book";
+const KIND_ICON = { book:"📖 ", article:"📰 ", pdf:"📄 " };
+let pdfDoc = null;
+function uiForKind(k){
+  $("pdfModeBox").classList.toggle("hide", k !== "pdf");
+  $("imgNow").classList.toggle("hide", k === "article");
+  $("imgNow").textContent = k === "pdf" ? "🔄 أعيدي قراءة هالصفحة" : "🖼 هالصفحة من الصورة";
+}
 function setMode(m){
   mode = m;
-  $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article");
-  $("url").placeholder = m === "book" ? "الصق رابط الكتاب من archive.org" : "الصق رابط المقال";
-  $("load").textContent = m === "book" ? "افتح الكتاب" : "افتح المقال";
+  $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article"); $("tabPdf").classList.toggle("on", m === "pdf");
+  $("url").placeholder = m === "book" ? "الصق رابط الكتاب من archive.org" : m === "article" ? "الصق رابط المقال" : "الصق رابط ملف PDF";
+  $("load").textContent = m === "book" ? "افتح الكتاب" : m === "article" ? "افتح المقال" : "افتح الملف";
   say(m === "book" ? "يشتغل على الكتب المفتوحة فقط، مش المُعارة."
-                   : "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ.");
+    : m === "article" ? "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ."
+    : "بيشتغل مع روابط PDF المباشرة (لحد حوالي 30 ميغا). جرّبي «النص المدمج» أول شي، وإذا الملف ممسوح ضوئياً أو العربي طالع مقلوب اختاري «الصورة (Gemini)».");
   loadRecent();
 }
-function openBook(){ return mode === "article" ? openArticle() : openArchiveBook(); }
+function openBook(){ return mode === "article" ? openArticle() : mode === "pdf" ? openPdf() : openArchiveBook(); }
 function detectLang(chunks){
   const t = chunks.slice(0, 40).join(" ").slice(0, 3000);
   const ar = (t.match(/[\u0600-\u06FF]/g) || []).length, la = (t.match(/[A-Za-z]/g) || []).length;
@@ -736,13 +726,135 @@ async function openArticle(){
       state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
       state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
     }
-    $("imgNow").classList.add("hide");
+    uiForKind("article");
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
     say("المقال: " + state.chunks.length + " مقطع." + (state.lang === "en" ? " (نصه إنجليزي، فبينقرأ بصوت إنجليزي من جهازك.)" : "") + (p ? " كملت من وين وقفت." : ""));
     $("tocQ").value = ""; renderToc();
     $("tocBox").classList.toggle("hide", !!p || !state.toc.length);
     render(); saveSoon(true); loadRecent();
+  }catch(e){
+    say(e.message, true);
+  }finally{ $("load").disabled = false; }
+}
+
+/* ===== وضع الـ PDF من رابط ===== */
+const PDFJS_VER = "3.11.174";
+function loadPdfJs(){
+  if (window.pdfjsLib) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" + PDFJS_VER + "/pdf.min.js";
+    s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" + PDFJS_VER + "/pdf.worker.min.js"; res(); };
+    s.onerror = () => rej(new Error("ما قدرت أحمّل مكتبة قراءة الـ PDF (تأكدي من الإنترنت)."));
+    document.head.appendChild(s);
+  });
+}
+const looksPdf = buf => new TextDecoder("latin1").decode(new Uint8Array(buf).subarray(0, 1024)).includes("%PDF");
+async function fetchPdfBytes(u){
+  try {                                                   // أول شي مباشرة (بيشتغل لو الموقع بيسمح)
+    const r = await fetch(u);
+    if (r.ok){ const b = await r.arrayBuffer(); if (looksPdf(b)) return b; throw Object.assign(new Error("الرابط مش ملف PDF."), { final:true }); }
+  } catch(e){ if (e.final) throw e; }
+  const key = appKey(); if (!key) throw new Error("لازم مفتاح التطبيق.");
+  say("الموقع بيمنع القراءة المباشرة، عم أجيب الملف عن طريق الـ function...");
+  let r;
+  try {
+    r = await fetch(SUPABASE_URL + "/functions/v1/fetch-pdf", { method:"POST", headers:{ "Content-Type":"application/json", "x-app-key":key, "apikey":SUPABASE_KEY }, body: JSON.stringify({ url:u }) });
+  } catch(e){ throw new Error("ما قدرت أجيب الملف مباشرة (الموقع بيمنع)، وما قدرت أوصل للـ function اسمها fetch-pdf. أنشريها وطفّي Verify JWT."); }
+  if (r.status === 404) throw new Error("الـ function اسمها fetch-pdf مش موجودة بمشروعك (404).");
+  if (!r.ok){
+    let d = {}; try { d = await r.json(); } catch(e){}
+    if (r.status === 401){
+      if (d.error){ localStorage.removeItem("abr_appkey"); throw new Error("مفتاح التطبيق غلط. اضغطي من جديد واكتبيه."); }
+      throw new Error("Supabase رفض الطلب (401): طفّي Verify JWT للـ function. " + (d.message || ""));
+    }
+    throw new Error(d.error || d.message || ("فشل جلب الملف (" + r.status + ")"));
+  }
+  const b = await r.arrayBuffer();
+  if (!looksPdf(b)) throw new Error("الرابط مش ملف PDF.");
+  return b;
+}
+// نص الصفحة من طبقة النص بالملف (بترتيب القراءة، مع مسافات حسب الفراغات بين الكلمات)
+async function pdfPageText(pg){
+  const page = await pdfDoc.getPage(pg + 1);
+  const tc = await page.getTextContent();
+  let out = "", prev = null, arPres = 0, arAll = 0;
+  for (const it of tc.items){
+    if (!it.str) continue;
+    arPres += (it.str.match(/[\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+    arAll += (it.str.match(/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+    if (prev){
+      const fs = Math.abs(prev.transform[0]) || prev.height || 10;
+      if (Math.abs(it.transform[5] - prev.transform[5]) >= fs * 0.6) out += "\n";
+      else {
+        const gap = Math.max(prev.transform[4] - (it.transform[4] + it.width), it.transform[4] - (prev.transform[4] + prev.width));
+        if (gap > fs * 0.15) out += " ";
+      }
+    }
+    out += it.str; prev = it;
+  }
+  const text = out.normalize("NFKC").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
+  return { text, presentationForms: arAll > 20 && arPres / arAll > 0.3 };
+}
+// صورة الصفحة (JPEG) من الـ PDF، وبعدين بنبعتها لـ Gemini
+async function pdfPageImage(pg){
+  const page = await pdfDoc.getPage(pg + 1);
+  const v0 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: Math.min(3, 1200 / v0.width) });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+  await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+  return canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
+async function pdfExtract(pg){
+  const viaImage = async () => callExtract(null, pg, { image: await pdfPageImage(pg), mime: "image/jpeg" });
+  if (state.pdfMode === "image") return viaImage();
+  const { text, presentationForms } = await pdfPageText(pg);
+  const letters = (text.match(/[\u0621-\u064AA-Za-z]/g) || []).length;
+  if (letters < 25){ say("الصفحة " + (pg+1) + " ما فيها نص مدمج (غالباً ممسوحة ضوئياً)، عم أقرأها من الصورة..."); return viaImage(); }
+  if (presentationForms){ say("نص الصفحة " + (pg+1) + " بيظهر مشوّه (أشكال حروف قديمة)، عم أقرأها من الصورة..."); return viaImage(); }
+  return text;
+}
+async function openPdf(){
+  let u = $("url").value.trim();
+  if (!u){ say("الصقي رابط ملف الـ PDF.", true); return; }
+  if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+  try { new URL(u); } catch(e){ say("الرابط مش مفهوم.", true); return; }
+  const id = "pdf:" + u;
+  stop(); $("load").disabled = true; say("عم أحمّل الملف...");
+  try{
+    await loadPdfJs();
+    const buf = await fetchPdfBytes(u);
+    say("عم أفتح الملف...");
+    const doc = await window.pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    pdfDoc = doc;
+    const N = doc.numPages;
+    let title = "";
+    try { const m = await doc.getMetadata(); title = (m && m.info && m.info.Title || "").trim(); } catch(e){}
+    if (!title || title.length > 150){ try { title = decodeURIComponent(new URL(u).pathname.split("/").pop() || "").replace(/\.pdf$/i, ""); } catch(e){ title = ""; } }
+    title = title || u;
+    const chunks = Array.from({ length: N }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت)");
+    state.pdfMode = "text"; $("pdfMode").value = "text";
+    Object.assign(state, { id, kind:"pdf", title, chunks, foot:chunks.map(() => false), toc:[], page:chunks.map((_, k) => k), pagesN:N, lang:"ar", idx:0, marks:[],
+      openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true });
+    state.heads = new Set();
+    const p = await loadProgress(id);
+    if (sb){
+      const { data } = await sb.from("book_pages").select("leaf,text").eq("book_id", id).order("leaf");
+      (data||[]).forEach(r => { state.cache.set(r.leaf, r.text); applyPage(r.leaf, r.text); });
+    }
+    if (p){
+      state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
+      state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
+    }
+    $("imgNow").disabled = false; uiForKind("pdf");
+    $("bookTitle").textContent = title;
+    ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
+    say("الملف فيه " + N + " صفحة. كل صفحة بتنقرأ لما توصلي لها." + (p ? " كملت من وين وقفت." : ""));
+    $("tocQ").value = ""; renderToc();
+    $("tocBox").classList.toggle("hide", !!p);
+    render(); saveSoon(true); loadRecent(); ensureCurrent();
   }catch(e){
     say(e.message, true);
   }finally{ $("load").disabled = false; }
@@ -772,7 +884,7 @@ async function openArchiveBook(){
       state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
       state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
     }
-    state.useImg = true; $("imgNow").disabled = false; $("imgNow").classList.remove("hide");
+    state.useImg = true; $("imgNow").disabled = false; uiForKind("book");
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x=>$(x).classList.remove("hide"));
     say("الكتاب فيه " + imagecount + " صفحة، وكل صفحة بتنقرأ من صورتها (بدون نص أرشيف)." + (p ? " كملت من وين وقفت." : ""));
@@ -787,9 +899,11 @@ async function openArchiveBook(){
 
 $("tabBook").onclick = () => setMode("book");
 $("tabArt").onclick = () => setMode("article");
+$("tabPdf").onclick = () => setMode("pdf");
 $("url").addEventListener("input", () => {
   const v = $("url").value.trim();
   if (/^(https?:\/\/)?(www\.)?archive\.org\//i.test(v)){ if (mode !== "book") setMode("book"); }
+  else if (/^https?:\/\/[^?#]*\.pdf([?#]|$)/i.test(v)){ if (mode !== "pdf") setMode("pdf"); }
   else if (/^https?:\/\//i.test(v) && mode !== "article") setMode("article");
 });
 $("load").onclick = openBook;
@@ -802,19 +916,22 @@ $("tocQ").oninput = renderToc;
 $("imgNow").onclick = async () => {
   if (!state.id || !imgReady()) return;
   const pg = state.page[state.idx]; say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
-  try { await extractPage(pg); say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); } catch(e){ say(e.message, true); }
+  try { await extractPage(pg, state.kind === "pdf"); say("تمت قراءة الصفحة " + (pg+1) + "."); } catch(e){ say(e.message, true); }
 };
 $("srcBtn").onclick = () => {
   if (!state.id) return;
-  const u = state.kind === "article" ? state.id.slice(4)
+  const u = (state.kind === "article" || state.kind === "pdf") ? state.id.slice(4)
           : "https://archive.org/details/" + encodeURIComponent(state.id) + (imgReady() ? "/page/n" + (state.page[state.idx] ?? 0) : "");
   window.open(u, "_blank", "noopener");
 };
 $("wakePlay").checked = wakeWanted;
 if (!navigator.wakeLock){ $("wakePlay").disabled = true; const lab = $("wakePlay").parentElement; if (lab) lab.title = "متصفحك ما بيدعم هالخاصية"; }
 $("wakePlay").onchange = e => { wakeWanted = e.target.checked; try { localStorage.setItem("abr_wake", wakeWanted ? "1" : "0"); } catch(x){} if (!wakeWanted) wakeOff(); else if (state.playing) wakeOn(); };
-$("bgPlay").checked = bgWanted;
-$("bgPlay").onchange = e => { bgWanted = e.target.checked; try { localStorage.setItem("abr_bg", bgWanted ? "1" : "0"); } catch(x){} if (!bgWanted) bgOff(); else if (state.playing) bgOn(); };
+$("goBtn").onclick = () => goToNumber();
+$("goStart").onclick = () => goToNumber(1);
+$("goPage").addEventListener("keydown", e => { if (e.key === "Enter") goToNumber(); });
+$("tabPdf").title = "ملف PDF من رابط";
+$("pdfMode").onchange = e => { state.pdfMode = e.target.value; };
 $("skipFoot").checked = state.skip;
 $("skipFoot").onchange = e => { state.skip = e.target.checked; try { localStorage.setItem("abr_skip", state.skip ? "1" : "0"); } catch(x){} if (state.id) render(); };
 $("seek").onchange = e => go(+e.target.value, state.playing);

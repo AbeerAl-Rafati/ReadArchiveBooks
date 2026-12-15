@@ -33,8 +33,8 @@ button:disabled{opacity:.5;cursor:default}
 select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%}
 .msg{margin-top:10px;font-size:.9rem;color:var(--muted)}
 .msg.err{color:var(--warn)}
-.tabs{display:flex;gap:6px;margin-bottom:10px}
-.tabs button{flex:1}
+.tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.tabs button{flex:1;min-width:84px}
 .tabs button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 #recent .item{display:flex;gap:6px;margin-top:6px}
 #recent .item .open{flex:1;text-align:right}
@@ -77,6 +77,7 @@ input[type=number]{width:84px;padding:8px;border:1px solid var(--line);border-ra
       <button id="tabBook" class="on" role="tab">📖 كتاب أرشيف</button>
       <button id="tabArt" role="tab">📰 مقال</button>
       <button id="tabPdf" role="tab">📄 PDF</button>
+      <button id="tabSh" role="tab">📚 الشاملة</button>
     </div>
     <div class="row">
       <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="الرابط">
@@ -145,7 +146,7 @@ const SUPABASE_KEY = "sb_publishable_9O4M9tlg1zOw-V67QqHCLA_TBsKczcV";
 const sb = (SUPABASE_URL && SUPABASE_KEY && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = id => document.getElementById(id);
-const state = { id:null, kind:"book", lang:"ar", pdfMode:"text", title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
+const state = { id:null, kind:"book", lang:"ar", pdfMode:"text", shBid:0, shFirst:1, shToc:[], printed:{}, title:"", chunks:[], foot:[], toc:[], page:[], pagesN:0, openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true, imgOnly:true, heads:new Set(), skip:true, idx:0, playing:false, marks:[], token:0, voices:[] };
 try { state.skip = localStorage.getItem("abr_skip") !== "0"; } catch(e){}
 const LS = "abr:";
 
@@ -200,6 +201,7 @@ async function fetchBook(id){
 
 /* ===== تنظيف مجاني + تقطيع ===== */
 /* أخطاء OCR شائعة وآمنة (كلمات ما بتكون صحيحة بالعربي). ضيفي عليها من عندك: ["الغلط","الصح"] */
+let useFixes = true;   // تصحيحات الـ OCR بتتعطّل لنص الشاملة (نص مكتوب مش مصوّر)
 const FIXES = [
   ["أحلاق","أخلاق"], ["الأحيرة","الأخيرة"], ["الاحيرة","الأخيرة"], ["النراع","النزاع"],
   ["املك","الملك"], ["اللإستيلاء","للاستيلاء"], ["الإستيلاء","الاستيلاء"]
@@ -214,9 +216,11 @@ function normalizeChars(t){
        .replace(/\.{3,}|…|·{2,}/g," ")                          // نقاط الفهارس
        .replace(/[«»"“”„]/g," ")                                // علامات تنصيص بتخرّب القراءة
        .replace(/([\u0600-\u06FF])['’‘`´]+(?=[\u0600-\u06FF])/g,"$1 ")  // فاصلة عالقة بنص الكلمات
+       .replace(/\(\s*¬\s*[\d٠-٩]+\s*\)/g," ")                     // إشارات الحواشي (¬١) بنص الشاملة
+       .replace(/\[[\u0621-\u064A]\/[^\]\n]{1,15}\]/g," ")              // علامات صفحات المخطوط [ظ/ق ١ أ]
        .replace(/\(\s*[\d٠-٩]+\s*\)|\[\s*[\d٠-٩]+\s*\]/g," ")    // أرقام الهوامش (١)
        .replace(/([\u0621-\u064A]),(?=\s)/g,"$1،").replace(/([\u0621-\u064A])\?/g,"$1؟");
-  for (const [a,b] of FIXES)
+  if (useFixes) for (const [a,b] of FIXES)
     t = t.replace(new RegExp("(?<![" + AR + "])([وفب]?)" + a + "(?![" + AR + "])","g"), (m, p) => p + b);
   return t;
 }
@@ -287,6 +291,7 @@ function fromPos(pos){
   return Math.max(0, Math.min(i + (pos[1]||0), last));
 }
 function applyPage(pg, text){
+  useFixes = state.kind === "book";
   const s = chunkGemini(text); if (!s.out.length) return false;
   const P = state.page;
   let start = P.findIndex(x => x >= pg); if (start < 0) start = P.length;
@@ -351,9 +356,9 @@ function extractPage(pg, force){
   const pr = (async () => {
     let text = force ? null : state.cache.get(pg);
     if (text == null){
-      text = state.kind === "pdf" ? await pdfExtract(pg) : await callExtract(bookId, pg);
+      text = state.kind === "pdf" ? await pdfExtract(pg) : state.kind === "shamela" ? await shamelaExtract(pg) : await callExtract(bookId, pg);
       if (state.id !== bookId) return;
-      if (sb) sb.from("book_pages").upsert({ book_id:bookId, leaf:pg, text, updated_at:new Date().toISOString() }).then(({error}) => { if (error) console.warn("Supabase pages:", error.message); });
+      if (sb && state.kind !== "shamela") sb.from("book_pages").upsert({ book_id:bookId, leaf:pg, text, updated_at:new Date().toISOString() }).then(({error}) => { if (error) console.warn("Supabase pages:", error.message); });
     }
     if (state.id !== bookId) return;
     if (!applyPage(pg, text)) throw new Error("النص المستخلص فاضي.");
@@ -367,8 +372,8 @@ function ensureCurrent(){
   if (!state.id || !imgReady()) return;
   const pg = state.page[state.idx];
   if (state.imgDone.has(pg) || state.busy.has(pg)) return;
-  say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
-  extractPage(pg).then(() => say("تمت قراءة الصفحة " + (pg+1) + " من الصورة.")).catch(e => say(e.message, true));
+  say("عم أجهّز الصفحة " + (pg+1) + "...");
+  extractPage(pg).then(() => say("جهزت الصفحة " + (pg+1) + ".")).catch(e => say(e.message, true));
 }
 function imgReady(){ return state.pagesN >= 1 && state.page.length === state.chunks.length; }
 function prefetch(pg){
@@ -429,7 +434,7 @@ function render(){
       curPg = pg;
       const dd = document.createElement("details"); dd.className = "pg" + (pg === cp ? " curpg" : "");
       const sum = document.createElement("summary");
-      sum.textContent = "ص " + (pg+1) + "   " + (state.imgDone.has(pg) ? "✓" : "⏳");
+      sum.textContent = "ص " + (pg+1) + (state.kind === "shamela" && state.printed[pg] ? "  (مطبوعة " + state.printed[pg] + ")" : "") + "   " + (state.imgDone.has(pg) ? "✓" : "⏳");
       dd.appendChild(sum);
       dd.open = pg === cp || state.openPages.has(pg);
       dd.addEventListener("toggle", () => {
@@ -455,7 +460,8 @@ function render(){
 function renderToc(){
   const L = $("tocList"); L.innerHTML = "";
   const n = state.chunks.length, q = $("tocQ").value.trim();
-  let items = state.toc, note = items.length ? "عناوين لقيتها: " + items.length : "";
+  let items = state.kind === "shamela" ? state.shToc.map(x => ({ i: firstOf(x.pg), t: "· ".repeat(x.l) + x.t })) : state.toc;
+  let note = items.length ? "عناوين لقيتها: " + items.length : "";
   if (!items.length){
     items = []; for (let p=0; p<10; p++) items.push({ i: Math.floor(n*p/10), t: p ? p*10 + "% من " + (state.kind === "article" ? "المقال" : "الكتاب") : (state.kind === "article" ? "بداية المقال" : "بداية الكتاب") });
     note = "ما لقيت عناوين فصول واضحة بالنص، فعملت نقاط انتقال كل 10%.";
@@ -509,8 +515,8 @@ function speak(){
   const my = ++state.token;
   if (state.useImg && imgReady() && !state.imgDone.has(state.page[state.idx])){
     const pg = state.page[state.idx];
-    say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
-    extractPage(pg).then(() => { say("تمت قراءة الصفحة " + (pg+1) + " من الصورة."); })
+    say("عم أجهّز الصفحة " + (pg+1) + "...");
+    extractPage(pg).then(() => { say("جهزت الصفحة " + (pg+1) + "."); })
       .then(() => true, e => {
         say(e.message, true); stop(); return false;
       })
@@ -603,7 +609,7 @@ async function loadRecent(){
     if (it.pct != null){ const s = document.createElement("small"); s.textContent = "وصلت " + it.pct + "%"; open.appendChild(s); }
     open.onclick = () => {
       const k = kindOf(it.id);
-      setMode(k); $("url").value = k === "book" ? it.id : it.id.slice(4);
+      setMode(k); $("url").value = k === "book" ? it.id : k === "shamela" ? "https://shamela.ws/book/" + it.id.slice(3) : it.id.slice(4);
       openBook();
     };
     const ar = document.createElement("button"); ar.textContent = isArch ? "↩ استرجاع" : "🗂 أرشفة"; ar.onclick = () => archiveBook(it.id, !isArch);
@@ -649,25 +655,29 @@ async function deleteBook(id, title){
 
 /* ===== وضع المقال: نفس القارئ بس النص من رابط ويب ===== */
 let mode = "book";
-const kindOf = id => id.startsWith("web:") ? "article" : id.startsWith("pdf:") ? "pdf" : "book";
-const KIND_ICON = { book:"📖 ", article:"📰 ", pdf:"📄 " };
+const kindOf = id => id.startsWith("web:") ? "article" : id.startsWith("pdf:") ? "pdf" : id.startsWith("sh:") ? "shamela" : "book";
+const KIND_ICON = { book:"📖 ", article:"📰 ", pdf:"📄 ", shamela:"📚 " };
 let pdfDoc = null;
 function uiForKind(k){
   $("pdfModeBox").classList.toggle("hide", k !== "pdf");
-  $("imgNow").classList.toggle("hide", k === "article");
+  $("imgNow").classList.toggle("hide", k === "article" || k === "shamela");
   $("imgNow").textContent = k === "pdf" ? "🔄 أعيدي قراءة هالصفحة" : "🖼 هالصفحة من الصورة";
 }
 function setMode(m){
   mode = m;
-  $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article"); $("tabPdf").classList.toggle("on", m === "pdf");
-  $("url").placeholder = m === "book" ? "الصق رابط الكتاب من archive.org" : m === "article" ? "الصق رابط المقال" : "الصق رابط ملف PDF";
-  $("load").textContent = m === "book" ? "افتح الكتاب" : m === "article" ? "افتح المقال" : "افتح الملف";
-  say(m === "book" ? "يشتغل على الكتب المفتوحة فقط، مش المُعارة."
-    : m === "article" ? "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ."
-    : "بيشتغل مع روابط PDF المباشرة (لحد حوالي 30 ميغا). جرّبي «النص المدمج» أول شي، وإذا الملف ممسوح ضوئياً أو العربي طالع مقلوب اختاري «الصورة (Gemini)».");
+  $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article");
+  $("tabPdf").classList.toggle("on", m === "pdf"); $("tabSh").classList.toggle("on", m === "shamela");
+  $("url").placeholder = { book:"الصق رابط الكتاب من archive.org", article:"الصق رابط المقال", pdf:"الصق رابط ملف PDF", shamela:"الصق رابط كتاب من الشاملة (shamela.ws/book/...)" }[m];
+  $("load").textContent = { book:"افتح الكتاب", article:"افتح المقال", pdf:"افتح الملف", shamela:"افتح الكتاب" }[m];
+  say({
+    book: "يشتغل على الكتب المفتوحة فقط، مش المُعارة.",
+    article: "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ.",
+    pdf: "بيشتغل مع روابط PDF المباشرة (لحد حوالي 30 ميغا). جرّبي «النص المدمج» أول شي، وإذا الملف ممسوح ضوئياً أو العربي طالع مقلوب اختاري «الصورة (Gemini)».",
+    shamela: "بيقرأ نص الكتاب من المكتبة الشاملة (نص مكتوب مش صور). الحواشي بتنفصل وبتتخطّى بالقراءة، والفهرس هو فهرس الكتاب الأصلي."
+  }[m]);
   loadRecent();
 }
-function openBook(){ return mode === "article" ? openArticle() : mode === "pdf" ? openPdf() : openArchiveBook(); }
+function openBook(){ return mode === "article" ? openArticle() : mode === "pdf" ? openPdf() : mode === "shamela" ? openShamela() : openArchiveBook(); }
 function detectLang(chunks){
   const t = chunks.slice(0, 40).join(" ").slice(0, 3000);
   const ar = (t.match(/[\u0600-\u06FF]/g) || []).length, la = (t.match(/[A-Za-z]/g) || []).length;
@@ -775,27 +785,54 @@ async function fetchPdfBytes(u){
   if (!looksPdf(b)) throw new Error("الرابط مش ملف PDF.");
   return b;
 }
-// نص الصفحة من طبقة النص بالملف (بترتيب القراءة، مع مسافات حسب الفراغات بين الكلمات)
+// نص الصفحة من طبقة النص بالملف. بنفصل الحواشي (خط أصغر بأسفل الصفحة)، وبنشيل رقم الصفحة ورأس/ذيل الصفحة وأرقام الحواشي المرتفعة
 async function pdfPageText(pg){
   const page = await pdfDoc.getPage(pg + 1);
+  const H = page.getViewport({ scale: 1 }).height;
   const tc = await page.getTextContent();
-  let out = "", prev = null, arPres = 0, arAll = 0;
-  for (const it of tc.items){
-    if (!it.str) continue;
+  const sizeOf = it => Math.hypot(it.transform[0], it.transform[1]) || it.height || 10;
+  const items = tc.items.filter(it => it.str);
+  // حجم الخط الأساسي = الأكتر استخداماً بالصفحة
+  const hist = new Map();
+  for (const it of items){ const k = Math.round(sizeOf(it) * 2) / 2; hist.set(k, (hist.get(k) || 0) + it.str.length); }
+  let dom = 12, best = -1;
+  for (const [k, v] of hist) if (v > best){ best = v; dom = k; }
+  // بناء الأسطر (مع مسافات حسب الفراغات بين الكلمات)
+  const lines = []; let cur = null, prev = null, arPres = 0, arAll = 0;
+  for (const it of items){
+    const fs = sizeOf(it);
+    if (/^\s*[\d٠-٩۰-۹]{1,3}\s*$/.test(it.str) && fs < dom * 0.85) continue;       // رقم حاشية مرتفع (فوق السطر)
     arPres += (it.str.match(/[\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
     arAll += (it.str.match(/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+    const y = it.transform[5];
+    let space = false;
     if (prev){
-      const fs = Math.abs(prev.transform[0]) || prev.height || 10;
-      if (Math.abs(it.transform[5] - prev.transform[5]) >= fs * 0.6) out += "\n";
+      if (Math.abs(y - prev.transform[5]) >= Math.max(fs, sizeOf(prev)) * 0.6){ lines.push(cur); cur = null; }
       else {
         const gap = Math.max(prev.transform[4] - (it.transform[4] + it.width), it.transform[4] - (prev.transform[4] + prev.width));
-        if (gap > fs * 0.15) out += " ";
+        space = gap > Math.min(fs, sizeOf(prev)) * 0.15;
       }
     }
-    out += it.str; prev = it;
+    if (!cur) cur = { y, fsw: 0, n: 0, text: "" };
+    if (space) cur.text += " ";
+    cur.text += it.str; cur.fsw += fs * it.str.length; cur.n += it.str.length; prev = it;
   }
-  const text = out.normalize("NFKC").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
-  return { text, presentationForms: arAll > 20 && arPres / arAll > 0.3 };
+  if (cur) lines.push(cur);
+  for (const L of lines){ L.t = L.text.normalize("NFKC").replace(/[ \t]+/g, " ").trim(); L.fs = L.n ? L.fsw / L.n : dom; }
+  // بداية الحواشي: أول سطر بنص الصفحة التحتاني خطه أصغر، أو بيبدأ بـ (١)
+  const markerRe = /^[\(\[]\s*[\d٠-٩۰-۹]{1,2}\s*[\)\]]/;
+  let footStart = -1;
+  for (let i = 0; i < lines.length; i++){
+    const L = lines[i]; if (!L.t) continue;
+    if (L.y < H * 0.42 && (L.fs <= dom * 0.88 || markerRe.test(L.t))){ footStart = i; break; }
+  }
+  const isNum = t => /^[\d٠-٩۰-۹\s\-–—.]+$/.test(t);
+  const mainLines = lines.slice(0, footStart < 0 ? lines.length : footStart)
+    .filter(L => L.t && !isNum(L.t) && !((L.y > H * 0.94 || L.y < H * 0.05) && L.t.length < 50));
+  const footLines = footStart < 0 ? [] : lines.slice(footStart).filter(L => L.t && !isNum(L.t));
+  let text = mainLines.map(L => L.t).join("\n");
+  if (footLines.length) text += "\n__________\n" + footLines.map(L => L.t).join("\n");
+  return { text: text.trim(), presentationForms: arAll > 20 && arPres / arAll > 0.3 };
 }
 // صورة الصفحة (JPEG) من الـ PDF، وبعدين بنبعتها لـ Gemini
 async function pdfPageImage(pg){
@@ -860,6 +897,82 @@ async function openPdf(){
   }finally{ $("load").disabled = false; }
 }
 
+/* ===== وضع المكتبة الشاملة: نص مكتوب جاهز (مش OCR) من خلال Edge Function ===== */
+async function callShamela(payload){
+  const key = appKey(); if (!key) throw new Error("لازم مفتاح التطبيق.");
+  let r;
+  try {
+    r = await fetch(SUPABASE_URL + "/functions/v1/shamela", {
+      method:"POST", headers:{ "Content-Type":"application/json", "x-app-key":key, "apikey":SUPABASE_KEY }, body: JSON.stringify(payload)
+    });
+  } catch(e){ throw new Error("ما قدرت أوصل للـ Edge Function اسمها shamela. تأكدي إنها منشورة وإن Verify JWT مطفي."); }
+  let d = {}; try { d = await r.json(); } catch(e){}
+  if (r.status === 404 && !d.error) throw new Error("الـ function اسمها shamela مش موجودة بمشروعك (404).");
+  if (r.status === 401){
+    if (d.error){ localStorage.removeItem("abr_appkey"); throw new Error("مفتاح التطبيق غلط. اضغطي من جديد واكتبيه."); }
+    throw new Error("Supabase رفض الطلب (401): طفّي Verify JWT للـ function. " + (d.message || ""));
+  }
+  if (!r.ok) throw new Error(d.error || d.message || ("فشل الطلب (" + r.status + ")"));
+  return d;
+}
+// بنجيب 10 صفحات دفعة وحدة وبنخزّنها، والصفحات اللي بعدها بتنفتح فوراً بدون طلب
+async function shamelaExtract(pg){
+  if (!state.cache.has(pg)){
+    const bookId = state.id;
+    const d = await callShamela({ action:"read", id:state.shBid, start:state.shFirst + pg, count:Math.max(1, Math.min(10, state.pagesN - pg)) });
+    if (state.id !== bookId) return "";
+    for (const p of (d.pages || [])){
+      const idx = p.p - state.shFirst;
+      if (idx < 0 || idx >= state.pagesN) continue;
+      if (p.printed) state.printed[idx] = p.printed;
+      const body = (p.body || "").trim(), foot = (p.foot || "").trim();
+      let t = body;
+      if (foot) t += (t ? "\n" : "") + "__________\n" + foot;
+      if (!t) t = "__________\n(صفحة فارغة)";
+      state.cache.set(idx, t);
+    }
+  }
+  if (!state.cache.has(pg)) throw new Error("الصفحة " + (pg+1) + " ما رجعت من الشاملة.");
+  return state.cache.get(pg);
+}
+async function openShamela(){
+  const raw = $("url").value.trim();
+  const m = raw.match(/shamela\.(?:ws|org|link)\/book\/(\d+)/i) || raw.match(/^(\d+)$/);
+  if (!m){ say("الصقي رابط كتاب من الشاملة، مثل shamela.ws/book/18632", true); return; }
+  const bid = parseInt(m[1], 10), id = "sh:" + bid;
+  stop(); $("load").disabled = true; say("عم أجيب بيانات الكتاب من الشاملة...");
+  try{
+    const meta = await callShamela({ action:"book", id:bid });
+    const N = meta.last - meta.first + 1;
+    if (!(N >= 1)) throw new Error("ما قدرت أعرف عدد صفحات الكتاب.");
+    let toc = [];
+    try {
+      const t = await callShamela({ action:"toc", id:bid });
+      toc = (t.items || []).map(x => ({ t:x.t, pg:x.p - meta.first, l:x.l })).filter(x => x.t && x.pg >= 0 && x.pg < N);
+    } catch(e){ console.warn("shamela toc:", e.message); }
+    const title = (meta.title || ("كتاب " + bid)) + (meta.author ? " - " + meta.author : "");
+    const chunks = Array.from({ length: N }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انجابت)");
+    Object.assign(state, { id, kind:"shamela", title, chunks, foot:chunks.map(() => false), toc:[], page:chunks.map((_, k) => k), pagesN:N, lang:"ar", idx:0, marks:[],
+      openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true,
+      shBid:bid, shFirst:meta.first, shToc:toc, printed:{} });
+    state.heads = new Set();
+    const p = await loadProgress(id);
+    if (p){
+      state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
+      state.marks = (p.marks||[]).map(mk => Array.isArray(mk) ? fromPos(mk) : mk).filter(k => k >= 0 && k < state.chunks.length);
+    }
+    uiForKind("shamela");
+    $("bookTitle").textContent = title;
+    ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
+    say("الكتاب فيه " + N + " صفحة" + (toc.length ? " و" + toc.length + " عنوان بالفهرس" : "") + "." + (p ? " كملت من وين وقفت." : ""));
+    $("tocQ").value = ""; renderToc();
+    $("tocBox").classList.toggle("hide", !!p || !toc.length);
+    render(); saveSoon(true); loadRecent(); ensureCurrent();
+  }catch(e){
+    say(e.message, true);
+  }finally{ $("load").disabled = false; }
+}
+
 /* ===== فتح كتاب ===== */
 async function openArchiveBook(){
   const id = parseId($("url").value);
@@ -900,9 +1013,11 @@ async function openArchiveBook(){
 $("tabBook").onclick = () => setMode("book");
 $("tabArt").onclick = () => setMode("article");
 $("tabPdf").onclick = () => setMode("pdf");
+$("tabSh").onclick = () => setMode("shamela");
 $("url").addEventListener("input", () => {
   const v = $("url").value.trim();
-  if (/^(https?:\/\/)?(www\.)?archive\.org\//i.test(v)){ if (mode !== "book") setMode("book"); }
+  if (/shamela\.(ws|org|link)\//i.test(v)){ if (mode !== "shamela") setMode("shamela"); }
+  else if (/^(https?:\/\/)?(www\.)?archive\.org\//i.test(v)){ if (mode !== "book") setMode("book"); }
   else if (/^https?:\/\/[^?#]*\.pdf([?#]|$)/i.test(v)){ if (mode !== "pdf") setMode("pdf"); }
   else if (/^https?:\/\//i.test(v) && mode !== "article") setMode("article");
 });
@@ -915,12 +1030,13 @@ $("tocBtn").onclick = () => { const b = $("tocBox"); b.classList.toggle("hide");
 $("tocQ").oninput = renderToc;
 $("imgNow").onclick = async () => {
   if (!state.id || !imgReady()) return;
-  const pg = state.page[state.idx]; say("عم أقرأ الصفحة " + (pg+1) + " من الصورة...");
+  const pg = state.page[state.idx]; say("عم أجهّز الصفحة " + (pg+1) + "...");
   try { await extractPage(pg, state.kind === "pdf"); say("تمت قراءة الصفحة " + (pg+1) + "."); } catch(e){ say(e.message, true); }
 };
 $("srcBtn").onclick = () => {
   if (!state.id) return;
-  const u = (state.kind === "article" || state.kind === "pdf") ? state.id.slice(4)
+  const u = state.kind === "shamela" ? "https://shamela.ws/book/" + state.id.slice(3)
+          : (state.kind === "article" || state.kind === "pdf") ? state.id.slice(4)
           : "https://archive.org/details/" + encodeURIComponent(state.id) + (imgReady() ? "/page/n" + (state.page[state.idx] ?? 0) : "");
   window.open(u, "_blank", "noopener");
 };

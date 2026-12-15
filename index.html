@@ -33,6 +33,7 @@ button:disabled{opacity:.5;cursor:default}
 select{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%}
 .msg{margin-top:10px;font-size:.9rem;color:var(--muted)}
 .msg.err{color:var(--warn)}
+textarea#txtIn{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;direction:rtl;text-align:right;margin-bottom:8px;resize:vertical}
 .tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
 .tabs button{flex:1;min-width:84px}
 .tabs button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
@@ -78,7 +79,10 @@ input[type=number]{width:84px;padding:8px;border:1px solid var(--line);border-ra
       <button id="tabArt" role="tab">📰 مقال</button>
       <button id="tabPdf" role="tab">📄 PDF</button>
       <button id="tabSh" role="tab">📚 الشاملة</button>
+      <button id="tabTxt" role="tab">✍️ نص</button>
     </div>
+    <input type="text" id="txtTitle" class="hide" placeholder="عنوان للنص (اختياري)" aria-label="عنوان النص" style="width:100%;direction:rtl;text-align:right;margin-bottom:8px">
+    <textarea id="txtIn" class="hide" rows="7" placeholder="الصقي النص هون (نسخ ولصق)..." aria-label="النص"></textarea>
     <div class="row">
       <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="الرابط">
       <button class="primary" id="load">افتح الكتاب</button>
@@ -609,6 +613,7 @@ async function loadRecent(){
     if (it.pct != null){ const s = document.createElement("small"); s.textContent = "وصلت " + it.pct + "%"; open.appendChild(s); }
     open.onclick = () => {
       const k = kindOf(it.id);
+      if (k === "text"){ setMode("text"); openSavedText(it.id); return; }
       setMode(k); $("url").value = k === "book" ? it.id : k === "shamela" ? "https://shamela.ws/book/" + it.id.slice(3) : it.id.slice(4);
       openBook();
     };
@@ -616,7 +621,7 @@ async function loadRecent(){
     const del = document.createElement("button"); del.textContent = "🗑 حذف"; del.onclick = () => deleteBook(it.id, it.title || it.id);
     row.append(open, ar, del); R.appendChild(row);
   });
-  if (!items.length){ const e = document.createElement("div"); e.className = "msg"; e.textContent = mode === "article" ? "ما في مقالات لسا." : mode === "pdf" ? "ما في ملفات PDF لسا." : "ما في كتب لسا."; R.appendChild(e); }
+  if (!items.length){ const e = document.createElement("div"); e.className = "msg"; e.textContent = { article:"ما في مقالات لسا.", pdf:"ما في ملفات PDF لسا.", text:"ما في نصوص لسا.", shamela:"ما في كتب من الشاملة لسا." }[mode] || "ما في كتب لسا."; R.appendChild(e); }
   show(live.slice(0,10), false);
   if (arch.length){
     const t = document.createElement("button"); t.className = "toggleArch";
@@ -641,9 +646,9 @@ async function deleteBook(id, title){
     clearTimeout(timer); stop(); state.id = null;
     ["bookBox","readerBox","dock","tocBox"].forEach(x => $(x).classList.add("hide"));
   }
-  try { localStorage.removeItem(LS+id); } catch(e){}
+  try { localStorage.removeItem(LS+id); localStorage.removeItem("abrt:"+id); } catch(e){}
   if (sb){
-    if (id.startsWith("web:")) await sb.from("articles").delete().eq("book_id", id);   // لو الجدول مش موجود بنتجاهل الخطأ
+    if (id.startsWith("web:") || id.startsWith("txt:")) await sb.from("articles").delete().eq("book_id", id);   // لو الجدول مش موجود بنتجاهل الخطأ
     const a = await sb.from("book_pages").delete().eq("book_id", id);
     const b = await sb.from("book_progress").delete().eq("book_id", id);
     const err = a.error || b.error;
@@ -655,29 +660,32 @@ async function deleteBook(id, title){
 
 /* ===== وضع المقال: نفس القارئ بس النص من رابط ويب ===== */
 let mode = "book";
-const kindOf = id => id.startsWith("web:") ? "article" : id.startsWith("pdf:") ? "pdf" : id.startsWith("sh:") ? "shamela" : "book";
-const KIND_ICON = { book:"📖 ", article:"📰 ", pdf:"📄 ", shamela:"📚 " };
+const kindOf = id => id.startsWith("web:") ? "article" : id.startsWith("pdf:") ? "pdf" : id.startsWith("sh:") ? "shamela" : id.startsWith("txt:") ? "text" : "book";
+const KIND_ICON = { book:"📖 ", article:"📰 ", pdf:"📄 ", shamela:"📚 ", text:"✍️ " };
 let pdfDoc = null;
 function uiForKind(k){
   $("pdfModeBox").classList.toggle("hide", k !== "pdf");
-  $("imgNow").classList.toggle("hide", k === "article" || k === "shamela");
+  $("imgNow").classList.toggle("hide", k === "article" || k === "shamela" || k === "text");
+  $("srcBtn").classList.toggle("hide", k === "text");
   $("imgNow").textContent = k === "pdf" ? "🔄 أعيدي قراءة هالصفحة" : "🖼 هالصفحة من الصورة";
 }
 function setMode(m){
   mode = m;
   $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article");
-  $("tabPdf").classList.toggle("on", m === "pdf"); $("tabSh").classList.toggle("on", m === "shamela");
-  $("url").placeholder = { book:"الصق رابط الكتاب من archive.org", article:"الصق رابط المقال", pdf:"الصق رابط ملف PDF", shamela:"الصق رابط كتاب من الشاملة (shamela.ws/book/...)" }[m];
-  $("load").textContent = { book:"افتح الكتاب", article:"افتح المقال", pdf:"افتح الملف", shamela:"افتح الكتاب" }[m];
+  $("tabPdf").classList.toggle("on", m === "pdf"); $("tabSh").classList.toggle("on", m === "shamela"); $("tabTxt").classList.toggle("on", m === "text");
+  $("url").classList.toggle("hide", m === "text"); $("txtIn").classList.toggle("hide", m !== "text"); $("txtTitle").classList.toggle("hide", m !== "text");
+  $("url").placeholder = { book:"الصق رابط الكتاب من archive.org", article:"الصق رابط المقال", pdf:"الصق رابط ملف PDF", shamela:"الصق رابط كتاب من الشاملة (shamela.ws/book/...)", text:"" }[m];
+  $("load").textContent = { book:"افتح الكتاب", article:"افتح المقال", pdf:"افتح الملف", shamela:"افتح الكتاب", text:"اقرأ النص" }[m];
   say({
     book: "يشتغل على الكتب المفتوحة فقط، مش المُعارة.",
     article: "بيشتغل على صفحات الويب العادية. المواقع اللي بتطلب تسجيل دخول أو بتحمّل المحتوى بالجافاسكربت ممكن ما تنقرأ.",
     pdf: "بيشتغل مع روابط PDF المباشرة (لحد حوالي 30 ميغا). جرّبي «النص المدمج» أول شي، وإذا الملف ممسوح ضوئياً أو العربي طالع مقلوب اختاري «الصورة (Gemini)».",
-    shamela: "بيقرأ نص الكتاب من المكتبة الشاملة (نص مكتوب مش صور). الحواشي بتنفصل وبتتخطّى بالقراءة، والفهرس هو فهرس الكتاب الأصلي."
+    shamela: "بيقرأ نص الكتاب من المكتبة الشاملة (نص مكتوب مش صور). الحواشي بتنفصل وبتتخطّى بالقراءة، والفهرس هو فهرس الكتاب الأصلي.",
+    text: "الصقي أي نص، وبيتحفظ بقائمة «النصوص الأخيرة» عشان ترجعي له وتكملي من وين وقفتي. العناوين القصيرة (فصل، باب...) بتنفصل لحالها."
   }[m]);
   loadRecent();
 }
-function openBook(){ return mode === "article" ? openArticle() : mode === "pdf" ? openPdf() : mode === "shamela" ? openShamela() : openArchiveBook(); }
+function openBook(){ return mode === "text" ? openText() : mode === "article" ? openArticle() : mode === "pdf" ? openPdf() : mode === "shamela" ? openShamela() : openArchiveBook(); }
 function detectLang(chunks){
   const t = chunks.slice(0, 40).join(" ").slice(0, 3000);
   const ar = (t.match(/[\u0600-\u06FF]/g) || []).length, la = (t.match(/[A-Za-z]/g) || []).length;
@@ -973,6 +981,78 @@ async function openShamela(){
   }finally{ $("load").disabled = false; }
 }
 
+/* ===== وضع النص: نسخ ولصق ===== */
+function hashText(t){
+  let a = 5381, b = 52711;
+  for (let i = 0; i < t.length; i++){ const c = t.charCodeAt(i); a = ((a << 5) + a) ^ c; b = ((b << 5) + b) ^ c; b = (b * 33) | 0; }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36) + t.length.toString(36);
+}
+async function saveText(id, title, text){
+  try { localStorage.setItem("abrt:" + id, JSON.stringify({ title, text })); } catch(e){ console.warn("local text:", e.message); }
+  if (sb){
+    const { error } = await sb.from("articles").upsert({ book_id:id, title, blocks:[{ t:"raw", x:text }], updated_at:new Date().toISOString() });
+    if (error) console.warn("Supabase texts:", error.message);
+  }
+}
+async function loadSavedText(id){
+  if (sb){
+    const { data } = await sb.from("articles").select("title,blocks").eq("book_id", id).maybeSingle();
+    const raw = data && Array.isArray(data.blocks) && data.blocks[0] && data.blocks[0].x;
+    if (raw) return { title:data.title, text:raw };
+  }
+  try { const o = JSON.parse(localStorage.getItem("abrt:" + id)); if (o && o.text) return o; } catch(e){}
+  return null;
+}
+function buildText(text){
+  useFixes = false;
+  const s = makeSink();
+  processBlock(s, text.replace(/\r/g, "").split("\n"), false, l => !!l);
+  return s;
+}
+async function startText(id, title, text){
+  const s = buildText(text);
+  if (s.out.length < 1) throw new Error("ما لقيت نص قابل للقراءة.");
+  Object.assign(state, { id, kind:"article", title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
+    openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
+  state.heads = new Set(state.toc.map(x => x.i));
+  const p = await loadProgress(id);
+  if (p){
+    state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
+    state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
+  }
+  uiForKind("text");
+  $("bookTitle").textContent = title;
+  ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
+  say("النص: " + state.chunks.length + " مقطع." + (state.lang === "en" ? " (نصه إنجليزي، فبينقرأ بصوت إنجليزي من جهازك.)" : "") + (p ? " كملت من وين وقفت." : ""));
+  $("tocQ").value = ""; renderToc();
+  $("tocBox").classList.toggle("hide", !!p || !state.toc.length);
+  render(); saveSoon(true); loadRecent();
+}
+async function openText(){
+  const text = $("txtIn").value.replace(/\r/g, "").trim();
+  if (text.length < 20){ say("الصقي نص أطول (20 حرف على الأقل).", true); return; }
+  if (text.length > 500000){ say("النص طويل بزيادة (أكتر من 500 ألف حرف). قسّميه على أكتر من نص.", true); return; }
+  const id = "txt:" + hashText(text);
+  const firstLine = text.split("\n").find(l => l.trim()) || "";
+  const title = $("txtTitle").value.trim() || (firstLine.trim().slice(0, 50) + (firstLine.trim().length > 50 ? "…" : ""));
+  stop(); $("load").disabled = true; say("عم أجهّز النص...");
+  try{
+    await saveText(id, title, text);
+    await startText(id, title, text);
+    $("txtIn").value = ""; $("txtTitle").value = "";
+  }catch(e){ say(e.message, true); }
+  finally{ $("load").disabled = false; }
+}
+async function openSavedText(id){
+  stop(); $("load").disabled = true; say("عم أفتح النص...");
+  try{
+    const rec = await loadSavedText(id);
+    if (!rec) throw new Error("ما لقيت نص هالنص بالحفظ (ممكن انمسح). الصقيه من جديد.");
+    await startText(id, rec.title || "نص", rec.text);
+  }catch(e){ say(e.message, true); }
+  finally{ $("load").disabled = false; }
+}
+
 /* ===== فتح كتاب ===== */
 async function openArchiveBook(){
   const id = parseId($("url").value);
@@ -1014,6 +1094,7 @@ $("tabBook").onclick = () => setMode("book");
 $("tabArt").onclick = () => setMode("article");
 $("tabPdf").onclick = () => setMode("pdf");
 $("tabSh").onclick = () => setMode("shamela");
+$("tabTxt").onclick = () => setMode("text");
 $("url").addEventListener("input", () => {
   const v = $("url").value.trim();
   if (/shamela\.(ws|org|link)\//i.test(v)){ if (mode !== "shamela") setMode("shamela"); }
@@ -1034,7 +1115,7 @@ $("imgNow").onclick = async () => {
   try { await extractPage(pg, state.kind === "pdf"); say("تمت قراءة الصفحة " + (pg+1) + "."); } catch(e){ say(e.message, true); }
 };
 $("srcBtn").onclick = () => {
-  if (!state.id) return;
+  if (!state.id || state.id.startsWith("txt:")) return;
   const u = state.kind === "shamela" ? "https://shamela.ws/book/" + state.id.slice(3)
           : (state.kind === "article" || state.kind === "pdf") ? state.id.slice(4)
           : "https://archive.org/details/" + encodeURIComponent(state.id) + (imgReady() ? "/page/n" + (state.page[state.idx] ?? 0) : "");

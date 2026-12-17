@@ -936,7 +936,7 @@ async function shamelaExtract(pg){
       const body = (p.body || "").trim(), foot = (p.foot || "").trim();
       let t = body;
       if (foot) t += (t ? "\n" : "") + "__________\n" + foot;
-      if (!t) t = "__________\n(صفحة فارغة)";
+      if (!t) t = "__________\n(صفحة فارغة)" + (p.dbg ? " رد الخدمة: " + p.dbg : "");
       state.cache.set(idx, t);
     }
   }

@@ -464,7 +464,7 @@ function render(){
 function renderToc(){
   const L = $("tocList"); L.innerHTML = "";
   const n = state.chunks.length, q = $("tocQ").value.trim();
-  let items = state.kind === "shamela" ? state.shToc.map(x => ({ i: firstOf(x.pg), t: "· ".repeat(x.l) + x.t })) : state.toc;
+  let items = (state.kind === "shamela" && state.shToc.length) ? state.shToc.map(x => ({ i: firstOf(x.pg), t: "· ".repeat(x.l) + x.t })) : state.toc;
   let note = items.length ? "عناوين لقيتها: " + items.length : "";
   if (!items.length){
     items = []; for (let p=0; p<10; p++) items.push({ i: Math.floor(n*p/10), t: p ? p*10 + "% من " + (state.kind === "article" ? "المقال" : "الكتاب") : (state.kind === "article" ? "بداية المقال" : "بداية الكتاب") });
@@ -588,7 +588,7 @@ async function loadProgress(id){
   try { p = JSON.parse(localStorage.getItem(LS+id)); } catch(e){}
   if (sb){
     const { data } = await sb.from("book_progress").select("*").eq("book_id", id).maybeSingle();
-    if (data) p = { idx:data.chunk_index, page:data.page ?? undefined, off:data.page_off ?? 0, marks:data.bookmarks||[] };
+    if (data) p = { idx:data.chunk_index, page:data.page ?? undefined, off:data.page_off ?? 0, marks:data.bookmarks||[], total:data.total_chunks || 0 };
   }
   return p;
 }
@@ -950,7 +950,8 @@ async function openShamela(){
   const bid = parseInt(m[1], 10), id = "sh:" + bid;
   stop(); $("load").disabled = true; say("عم أجيب بيانات الكتاب من الشاملة...");
   try{
-    const meta = await callShamela({ action:"book", id:bid });
+    const saved = await loadProgress(id);              // عدد الصفحات المحفوظ بيوفّر على الـ function البحث عنه
+    const meta = await callShamela({ action:"book", id:bid, known:(saved && saved.total) || undefined });
     const N = meta.last - meta.first + 1;
     if (!(N >= 1)) throw new Error("ما قدرت أعرف عدد صفحات الكتاب.");
     let toc = [];
@@ -964,7 +965,7 @@ async function openShamela(){
       openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true,
       shBid:bid, shFirst:meta.first, shToc:toc, printed:{} });
     state.heads = new Set();
-    const p = await loadProgress(id);
+    const p = saved;
     if (p){
       state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
       state.marks = (p.marks||[]).map(mk => Array.isArray(mk) ? fromPos(mk) : mk).filter(k => k >= 0 && k < state.chunks.length);

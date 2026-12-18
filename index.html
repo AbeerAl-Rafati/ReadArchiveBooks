@@ -86,6 +86,7 @@ input[type=number]{width:84px;padding:8px;border:1px solid var(--line);border-ra
     <div class="row">
       <input type="text" id="url" placeholder="الصق رابط الكتاب من archive.org" aria-label="الرابط">
       <button class="primary" id="load">افتح الكتاب</button>
+      <button id="cancelEdit" class="hide">إلغاء التعديل</button>
     </div>
     <div class="msg" id="msg">يشتغل على الكتب المفتوحة فقط، مش المُعارة.</div>
     <div id="recent"></div>
@@ -98,6 +99,7 @@ input[type=number]{width:84px;padding:8px;border:1px solid var(--line);border-ra
         <select id="fs"><option value="1.1">صغير</option><option value="1.35" selected>متوسط</option><option value="1.7">كبير</option><option value="2.1">كبير جداً</option></select>
       </label>
       <button id="tocBtn">📑 الفهرس</button>
+      <button id="editBtn" class="hide">✏️ عدّلي النص</button>
       <button id="srcBtn">🔗 المصدر الأصلي</button>
       <button id="mark">🔖 علّم هالمكان</button>
       <label class="msg" style="margin:0"><input type="checkbox" id="skipFoot"> تخطّي الحواشي بالقراءة</label>
@@ -649,6 +651,7 @@ async function archiveBook(id, flag){
 async function deleteBook(id, title){
   if (!confirm("بدك تمسحي «" + title + "» نهائياً؟ بينمسح مكانك وعلاماتك وكل الصفحات اللي انقرأت من الصور. ما في رجعة.")) return;
   for (const k of Object.keys(tabState)) if (tabState[k].id === id) delete tabState[k];
+  if (editingId === id) endEdit(true);
   if (state.id === id){
     clearTimeout(timer); stop(); state.id = null;
     ["bookBox","readerBox","dock","tocBox"].forEach(x => $(x).classList.add("hide"));
@@ -690,11 +693,13 @@ function uiForKind(k){
   $("pdfModeBox").classList.toggle("hide", k !== "pdf");
   $("imgNow").classList.toggle("hide", k === "article" || k === "shamela" || k === "text");
   $("srcBtn").classList.toggle("hide", k === "text");
+  $("editBtn").classList.toggle("hide", k !== "text");
   $("imgNow").textContent = k === "pdf" ? "🔄 أعيدي قراءة هالصفحة" : "🖼 هالصفحة من الصورة";
 }
 function setMode(m){
   const cur = state.id ? kindOf(state.id) : null;
   if (cur && cur !== m){ stop(); tabState[cur] = snapshot(); hideReader(); }   // الكتاب المفتوح بيروح لتبويبه
+  if (editingId && m !== "text") endEdit(true);
   mode = m;
   $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article");
   $("tabPdf").classList.toggle("on", m === "pdf"); $("tabSh").classList.toggle("on", m === "shamela"); $("tabTxt").classList.toggle("on", m === "text");
@@ -1044,7 +1049,7 @@ function buildText(text){
   processBlock(s, text.replace(/\r/g, "").split("\n"), false, l => !!l);
   return s;
 }
-async function startText(id, title, text){
+async function startText(id, title, text, keepIdx){
   const s = buildText(text);
   if (s.out.length < 1) throw new Error("ما لقيت نص قابل للقراءة.");
   Object.assign(state, { id, kind:"article", title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
@@ -1055,6 +1060,7 @@ async function startText(id, title, text){
     state.idx = p.page !== undefined ? fromPos([p.page, p.off||0]) : Math.min(p.idx||0, state.chunks.length-1);
     state.marks = (p.marks||[]).map(m => Array.isArray(m) ? fromPos(m) : m).filter(k => k >= 0 && k < state.chunks.length);
   }
+  if (keepIdx !== undefined) state.idx = Math.max(0, Math.min(keepIdx, state.chunks.length - 1));
   uiForKind("text");
   $("bookTitle").textContent = title;
   ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
@@ -1063,7 +1069,43 @@ async function startText(id, title, text){
   $("tocBox").classList.toggle("hide", !!p || !state.toc.length);
   render(); saveSoon(true); loadRecent();
 }
+let editingId = null;
+function endEdit(clear){
+  editingId = null;
+  $("cancelEdit").classList.add("hide");
+  if (mode === "text") $("load").textContent = "اقرأ النص";
+  if (clear){ $("txtIn").value = ""; $("txtTitle").value = ""; }
+}
+async function startEdit(){
+  if (!state.id || !state.id.startsWith("txt:")) return;
+  const rec = await loadSavedText(state.id);
+  if (!rec){ say("ما لقيت النص المحفوظ عشان أعدّله.", true); return; }
+  stop();
+  editingId = state.id;
+  $("txtIn").value = rec.text; $("txtTitle").value = rec.title || "";
+  $("load").textContent = "احفظي التعديل"; $("cancelEdit").classList.remove("hide");
+  say("عدّلي النص بالخانة فوق، واضغطي «احفظي التعديل». مكانك بالقراءة بيضل محفوظ.");
+  if (window.scrollTo) window.scrollTo({ top:0, behavior:"smooth" });
+}
+async function saveEdit(){
+  const id = editingId;
+  const text = $("txtIn").value.replace(/\r/g, "").trim();
+  if (text.length < 20){ say("النص قصير (20 حرف على الأقل).", true); return; }
+  if (text.length > 500000){ say("النص طويل بزيادة (أكتر من 500 ألف حرف).", true); return; }
+  const firstLine = text.split("\n").find(l => l.trim()) || "";
+  const title = $("txtTitle").value.trim() || (firstLine.trim().slice(0, 50) + (firstLine.trim().length > 50 ? "…" : ""));
+  const keep = state.id === id ? state.idx : 0;
+  stop(); $("load").disabled = true; say("عم أحفظ التعديل...");
+  try{
+    await saveText(id, title, text);                   // نفس المعرّف: بيتحدّث النص والعنوان وبيضل مكانك
+    await startText(id, title, text, keep);
+    endEdit(true);
+    say("انحفظ التعديل. النص هلأ " + state.chunks.length + " مقطع.");
+  }catch(e){ say(e.message, true); }
+  finally{ $("load").disabled = false; }
+}
 async function openText(){
+  if (editingId) return saveEdit();
   const text = $("txtIn").value.replace(/\r/g, "").trim();
   if (text.length < 20){ say("الصقي نص أطول (20 حرف على الأقل).", true); return; }
   if (text.length > 500000){ say("النص طويل بزيادة (أكتر من 500 ألف حرف). قسّميه على أكتر من نص.", true); return; }
@@ -1079,6 +1121,7 @@ async function openText(){
   finally{ $("load").disabled = false; }
 }
 async function openSavedText(id){
+  endEdit(true);
   stop(); $("load").disabled = true; say("عم أفتح النص...");
   try{
     const rec = await loadSavedText(id);
@@ -1159,6 +1202,8 @@ $("srcBtn").onclick = () => {
 $("wakePlay").checked = wakeWanted;
 if (!navigator.wakeLock){ $("wakePlay").disabled = true; const lab = $("wakePlay").parentElement; if (lab) lab.title = "متصفحك ما بيدعم هالخاصية"; }
 $("wakePlay").onchange = e => { wakeWanted = e.target.checked; try { localStorage.setItem("abr_wake", wakeWanted ? "1" : "0"); } catch(x){} if (!wakeWanted) wakeOff(); else if (state.playing) wakeOn(); };
+$("editBtn").onclick = startEdit;
+$("cancelEdit").onclick = () => { endEdit(true); say("انلغى التعديل."); };
 $("goBtn").onclick = () => goToNumber();
 $("goStart").onclick = () => goToNumber(1);
 $("goPage").addEventListener("keydown", e => { if (e.key === "Enter") goToNumber(); });

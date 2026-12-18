@@ -642,6 +642,7 @@ async function archiveBook(id, flag){
 }
 async function deleteBook(id, title){
   if (!confirm("بدك تمسحي «" + title + "» نهائياً؟ بينمسح مكانك وعلاماتك وكل الصفحات اللي انقرأت من الصور. ما في رجعة.")) return;
+  for (const k of Object.keys(tabState)) if (tabState[k].id === id) delete tabState[k];
   if (state.id === id){
     clearTimeout(timer); stop(); state.id = null;
     ["bookBox","readerBox","dock","tocBox"].forEach(x => $(x).classList.add("hide"));
@@ -660,6 +661,22 @@ async function deleteBook(id, title){
 
 /* ===== وضع المقال: نفس القارئ بس النص من رابط ويب ===== */
 let mode = "book";
+// كل تبويب بيحتفظ بكتابه/مقاله المفتوح لحاله: لما تبدّلي التبويب بيختفي، ولما ترجعي بيرجع زي ما كان
+const tabState = {};
+const TRANSIENT = new Set(["voices", "token", "playing"]);
+function snapshot(){
+  const o = {}; for (const k in state) if (!TRANSIENT.has(k)) o[k] = state[k];
+  o.__pdfDoc = pdfDoc; o.__title = $("bookTitle").textContent; return o;
+}
+function restoreSnap(o){ for (const k in o) if (!k.startsWith("__")) state[k] = o[k]; pdfDoc = o.__pdfDoc; }
+function hideReader(){ ["bookBox","readerBox","dock","tocBox"].forEach(x => $(x).classList.add("hide")); }
+function showReader(m){
+  ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
+  $("bookTitle").textContent = state.title;
+  uiForKind(m);
+  $("pdfMode").value = state.pdfMode || "text";
+  renderToc(); $("tocBox").classList.add("hide"); render();
+}
 const kindOf = id => id.startsWith("web:") ? "article" : id.startsWith("pdf:") ? "pdf" : id.startsWith("sh:") ? "shamela" : id.startsWith("txt:") ? "text" : "book";
 const KIND_ICON = { book:"📖 ", article:"📰 ", pdf:"📄 ", shamela:"📚 ", text:"✍️ " };
 let pdfDoc = null;
@@ -670,6 +687,8 @@ function uiForKind(k){
   $("imgNow").textContent = k === "pdf" ? "🔄 أعيدي قراءة هالصفحة" : "🖼 هالصفحة من الصورة";
 }
 function setMode(m){
+  const cur = state.id ? kindOf(state.id) : null;
+  if (cur && cur !== m){ stop(); tabState[cur] = snapshot(); hideReader(); }   // الكتاب المفتوح بيروح لتبويبه
   mode = m;
   $("tabBook").classList.toggle("on", m === "book"); $("tabArt").classList.toggle("on", m === "article");
   $("tabPdf").classList.toggle("on", m === "pdf"); $("tabSh").classList.toggle("on", m === "shamela"); $("tabTxt").classList.toggle("on", m === "text");
@@ -684,6 +703,9 @@ function setMode(m){
     text: "الصقي أي نص، وبيتحفظ بقائمة «النصوص الأخيرة» عشان ترجعي له وتكملي من وين وقفتي. العناوين القصيرة (فصل، باب...) بتنفصل لحالها."
   }[m]);
   loadRecent();
+  const now = state.id ? kindOf(state.id) : null;
+  if (now !== m && tabState[m]){ restoreSnap(tabState[m]); showReader(m); }
+  else if (now === m && $("readerBox").classList.contains("hide")) showReader(m);
 }
 function openBook(){ return mode === "text" ? openText() : mode === "article" ? openArticle() : mode === "pdf" ? openPdf() : mode === "shamela" ? openShamela() : openArchiveBook(); }
 function detectLang(chunks){

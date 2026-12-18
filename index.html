@@ -929,14 +929,18 @@ async function shamelaExtract(pg){
     const bookId = state.id;
     const d = await callShamela({ action:"read", id:state.shBid, start:state.shFirst + pg, count:Math.max(1, Math.min(10, state.pagesN - pg)) });
     if (state.id !== bookId) return "";
-    for (const p of (d.pages || [])){
+    const got = d.pages || [];
+    // دفعة فيها 5 صفحات أو أكتر وكلها بدون نص = غالباً الخدمة الرسمية بتحجب نص هالكتاب
+    if (got.length >= 5 && got.every(p => !(p.body || "").trim() && !(p.foot || "").trim()))
+      throw new Error("الصفحات " + (pg+1) + " إلى " + (pg+got.length) + " رجعت فاضية من الشاملة. غالباً نص هالكتاب محجوب بالخدمة الرسمية، جرّبي كتاب ثاني.");
+    for (const p of got){
       const idx = p.p - state.shFirst;
       if (idx < 0 || idx >= state.pagesN) continue;
       if (p.printed) state.printed[idx] = p.printed;
       const body = (p.body || "").trim(), foot = (p.foot || "").trim();
       let t = body;
       if (foot) t += (t ? "\n" : "") + "__________\n" + foot;
-      if (!t) t = "__________\n(صفحة فارغة)" + (p.dbg ? " رد الخدمة: " + p.dbg : "");
+      if (!t) t = "__________\n(صفحة فارغة)";
       state.cache.set(idx, t);
     }
   }

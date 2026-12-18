@@ -375,15 +375,21 @@ function extractPage(pg, force){
 function ensureCurrent(){
   if (!state.id || !imgReady()) return;
   const pg = state.page[state.idx];
-  if (state.imgDone.has(pg) || state.busy.has(pg)) return;
+  if (state.imgDone.has(pg)){ prefetch(pg); return; }
+  if (state.busy.has(pg)) return;
   say("عم أجهّز الصفحة " + (pg+1) + "...");
-  extractPage(pg).then(() => say("جهزت الصفحة " + (pg+1) + ".")).catch(e => say(e.message, true));
+  extractPage(pg).then(() => { say("جهزت الصفحة " + (pg+1) + "."); prefetch(pg); }).catch(e => say(e.message, true));
 }
 function imgReady(){ return state.pagesN >= 1 && state.page.length === state.chunks.length; }
 function prefetch(pg){
   for (const q of [pg+1, pg+2]){
     if (q < state.pagesN && !state.imgDone.has(q) && !state.busy.has(q))
-      state.queue = state.queue.then(() => state.useImg ? extractPage(q) : null).catch(() => {});
+      state.queue = state.queue
+        .then(() => state.useImg ? Promise.race([extractPage(q), new Promise((_, rej) => setTimeout(() => rej(new Error("انتهى وقت التجهيز")), 90000))]) : null)
+        .catch(e => {                                  // فشل التجهيز المسبق: ما بيوقف القراءة، بس بننبّه مرة وحدة لكل كتاب
+          console.warn("prefetch", q, e && e.message);
+          if (state._pfId !== state.id){ state._pfId = state.id; say("ما قدرت أجهّز الصفحة " + (q+1) + " مسبقاً: " + ((e && e.message) || ""), true); }
+        });
   }
 }
 
@@ -965,6 +971,8 @@ async function shamelaExtract(pg){
       if (!t) t = "__________\n(صفحة فارغة)";
       state.cache.set(idx, t);
     }
+    // باقي صفحات الدفعة (غير المطلوبة) بنعرضها فوراً عشان تكون جاهزة
+    for (const [idx, txt] of state.cache) if (idx !== pg && idx > pg && !state.imgDone.has(idx)) applyPage(idx, txt);
   }
   if (!state.cache.has(pg)) throw new Error("الصفحة " + (pg+1) + " ما رجعت من الشاملة.");
   return state.cache.get(pg);

@@ -117,6 +117,19 @@ input[type=number]{width:84px;padding:8px;border:1px solid var(--line);border-ra
     <input type="text" id="tocQ" placeholder="ابحثي بالفهرس" style="direction:rtl;text-align:right" aria-label="بحث بالفهرس">
     <div class="msg" id="tocNote"></div>
     <div id="tocList"></div>
+    <details id="tocBuild" class="hide" style="margin-top:10px">
+      <summary class="msg" style="cursor:pointer">📖 ابني الفهرس من صفحات «فهرس الموضوعات» بالكتاب</summary>
+      <div class="msg">حدّدي صفحات الفهرس بالتطبيق (أولها وآخرها)، وطابقي رقم صفحة بالتطبيق مع رقمها المطبوع، عشان أحسب مكان كل عنوان.</div>
+      <div class="row">
+        <label class="msg">الفهرس من ص <input type="number" id="tbFrom" min="1"></label>
+        <label class="msg">إلى ص <input type="number" id="tbTo" min="1"></label>
+      </div>
+      <div class="row">
+        <label class="msg">صفحة التطبيق <input type="number" id="tbApp" min="1"></label>
+        <label class="msg">= المطبوعة <input type="number" id="tbPrinted" min="1"></label>
+      </div>
+      <button class="primary" id="tbGo" style="margin-top:6px">ابني الفهرس</button>
+    </details>
   </div>
 
   <div class="box hide" id="readerBox"><div id="reader"></div></div>
@@ -364,6 +377,7 @@ function extractPage(pg, force){
     if (text == null){
       text = state.kind === "pdf" ? await pdfExtract(pg) : state.kind === "shamela" ? await shamelaExtract(pg) : await callExtract(bookId, pg);
       if (state.id !== bookId) return;
+      state.cache.set(pg, text);
       if (sb && state.kind !== "shamela") sb.from("book_pages").upsert({ book_id:bookId, leaf:pg, text, updated_at:new Date().toISOString() }).then(({error}) => { if (error) console.warn("Supabase pages:", error.message); });
     }
     if (state.id !== bookId) return;
@@ -472,11 +486,11 @@ function render(){
 function renderToc(){
   const L = $("tocList"); L.innerHTML = "";
   const n = state.chunks.length, q = $("tocQ").value.trim();
-  let items = (state.kind === "shamela" && state.shToc.length) ? state.shToc.map(x => ({ i: firstOf(x.pg), t: "· ".repeat(x.l) + x.t })) : state.toc;
+  let items = state.shToc.length ? state.shToc.map(x => ({ i: firstOf(x.pg), t: "· ".repeat(x.l) + x.t })) : state.toc;
   let note = items.length ? "عناوين لقيتها: " + items.length : "";
   if (!items.length){
     items = []; for (let p=0; p<10; p++) items.push({ i: Math.floor(n*p/10), t: p ? p*10 + "% من " + (state.kind === "article" ? "المقال" : "الكتاب") : (state.kind === "article" ? "بداية المقال" : "بداية الكتاب") });
-    note = "ما لقيت عناوين فصول واضحة بالنص، فعملت نقاط انتقال كل 10%.";
+    note = "ما لقيت عناوين فصول واضحة، فعملت نقاط انتقال كل 10%." + ((state.kind === "book" || state.kind === "pdf") ? " وبتقدري تبني الفهرس من صفحات فهرس الكتاب (تحت)." : "");
   }
   const shown = (q ? items.filter(x => x.t.includes(q)) : items);
   const cap = 400;
@@ -656,7 +670,8 @@ async function deleteBook(id, title){
     clearTimeout(timer); stop(); state.id = null;
     ["bookBox","readerBox","dock","tocBox"].forEach(x => $(x).classList.add("hide"));
   }
-  try { localStorage.removeItem(LS+id); localStorage.removeItem("abrt:"+id); } catch(e){}
+  try { localStorage.removeItem(LS+id); localStorage.removeItem("abrt:"+id); localStorage.removeItem("abrtoc:"+id); } catch(e){}
+  if (sb) await sb.from("articles").delete().eq("book_id", "toc:" + id);
   if (sb){
     if (id.startsWith("web:") || id.startsWith("txt:")) await sb.from("articles").delete().eq("book_id", id);   // لو الجدول مش موجود بنتجاهل الخطأ
     const a = await sb.from("book_pages").delete().eq("book_id", id);
@@ -694,6 +709,7 @@ function uiForKind(k){
   $("imgNow").classList.toggle("hide", k === "article" || k === "shamela" || k === "text");
   $("srcBtn").classList.toggle("hide", k === "text");
   $("editBtn").classList.toggle("hide", k !== "text");
+  $("tocBuild").classList.toggle("hide", !(k === "book" || k === "pdf"));
   $("imgNow").textContent = k === "pdf" ? "🔄 أعيدي قراءة هالصفحة" : "🖼 هالصفحة من الصورة";
 }
 function setMode(m){
@@ -769,7 +785,7 @@ async function openArticle(){
     const s = buildArticle(rec.blocks);
     if (s.out.length < 2) throw new Error("النص المستخرج قصير جداً.");
     const title = rec.title || u;
-    Object.assign(state, { id, kind:"article", title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
+    Object.assign(state, { id, kind:"article", shToc:[], title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
       openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
     const p = await loadProgress(id);
@@ -894,6 +910,27 @@ async function pdfExtract(pg){
   if (presentationForms){ say("نص الصفحة " + (pg+1) + " بيظهر مشوّه (أشكال حروف قديمة)، عم أقرأها من الصورة..."); return viaImage(); }
   return text;
 }
+async function pdfOutline(doc, N){
+  const out = [];
+  try{
+    const ol = await doc.getOutline(); if (!ol) return out;
+    const walk = async (items, lvl) => {
+      for (const it of items){
+        if (out.length >= 1500) return;
+        let pg = -1;
+        try{
+          let d = it.dest; if (typeof d === "string") d = await doc.getDestination(d);
+          if (Array.isArray(d) && d[0] != null) pg = typeof d[0] === "object" ? await doc.getPageIndex(d[0]) : Number(d[0]);
+        }catch(e){}
+        const t = (it.title || "").normalize("NFKC").replace(/\s+/g, " ").trim();
+        if (t && pg >= 0 && pg < N) out.push({ t, pg, l: Math.min(lvl, 4) });
+        if (it.items && it.items.length) await walk(it.items, lvl + 1);
+      }
+    };
+    await walk(ol, 0);
+  }catch(e){ console.warn("pdf outline:", e.message); }
+  return out;
+}
 async function openPdf(){
   let u = $("url").value.trim();
   if (!u){ say("الصقي رابط ملف الـ PDF.", true); return; }
@@ -914,9 +951,11 @@ async function openPdf(){
     title = title || u;
     const chunks = Array.from({ length: N }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت)");
     state.pdfMode = "text"; $("pdfMode").value = "text";
-    Object.assign(state, { id, kind:"pdf", title, chunks, foot:chunks.map(() => false), toc:[], page:chunks.map((_, k) => k), pagesN:N, lang:"ar", idx:0, marks:[],
+    Object.assign(state, { id, kind:"pdf", shToc:[], title, chunks, foot:chunks.map(() => false), toc:[], page:chunks.map((_, k) => k), pagesN:N, lang:"ar", idx:0, marks:[],
       openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve(), useImg:true });
     state.heads = new Set();
+    state.shToc = await pdfOutline(doc, N);                     // فهرس الملف المدمج (لو موجود)
+    if (!state.shToc.length){ const sv = await loadSavedToc(id); if (sv) state.shToc = sv; }
     const p = await loadProgress(id);
     if (sb){
       const { data } = await sb.from("book_pages").select("leaf,text").eq("book_id", id).order("leaf");
@@ -929,7 +968,7 @@ async function openPdf(){
     $("imgNow").disabled = false; uiForKind("pdf");
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
-    say("الملف فيه " + N + " صفحة. كل صفحة بتنقرأ لما توصلي لها." + (p ? " كملت من وين وقفت." : ""));
+    say("الملف فيه " + N + " صفحة" + (state.shToc.length ? " و" + state.shToc.length + " عنوان بفهرسه" : "") + ". كل صفحة بتنقرأ لما توصلي لها." + (p ? " كملت من وين وقفت." : ""));
     $("tocQ").value = ""; renderToc();
     $("tocBox").classList.toggle("hide", !!p);
     render(); saveSoon(true); loadRecent(); ensureCurrent();
@@ -993,10 +1032,12 @@ async function openShamela(){
     const meta = await callShamela({ action:"book", id:bid, known:(saved && saved.total) || undefined });
     const N = meta.last - meta.first + 1;
     if (!(N >= 1)) throw new Error("ما قدرت أعرف عدد صفحات الكتاب.");
-    let toc = [];
+    let toc = [], tocNote = "";
     try {
       const t = await callShamela({ action:"toc", id:bid });
       toc = (t.items || []).map(x => ({ t:x.t, pg:x.p - meta.first, l:x.l })).filter(x => x.t && x.pg >= 0 && x.pg < N);
+      if (!meta.author && t.author) meta.author = t.author;
+      tocNote = t.note || "";
     } catch(e){ console.warn("shamela toc:", e.message); }
     const title = (meta.title || ("كتاب " + bid)) + (meta.author ? " - " + meta.author : "");
     const chunks = Array.from({ length: N }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انجابت)");
@@ -1012,7 +1053,7 @@ async function openShamela(){
     uiForKind("shamela");
     $("bookTitle").textContent = title;
     ["bookBox","readerBox","dock"].forEach(x => $(x).classList.remove("hide"));
-    say("الكتاب فيه " + N + " صفحة" + (toc.length ? " و" + toc.length + " عنوان بالفهرس" : "") + "." + (p ? " كملت من وين وقفت." : ""));
+    say("الكتاب فيه " + N + " صفحة" + (toc.length ? " و" + toc.length + " عنوان بالفهرس" : (tocNote ? " (ما قدرت أجيب الفهرس: " + tocNote + ")" : "")) + "." + (p ? " كملت من وين وقفت." : ""));
     $("tocQ").value = ""; renderToc();
     $("tocBox").classList.toggle("hide", !!p || !toc.length);
     render(); saveSoon(true); loadRecent(); ensureCurrent();
@@ -1052,7 +1093,7 @@ function buildText(text){
 async function startText(id, title, text, keepIdx){
   const s = buildText(text);
   if (s.out.length < 1) throw new Error("ما لقيت نص قابل للقراءة.");
-  Object.assign(state, { id, kind:"article", title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
+  Object.assign(state, { id, kind:"article", shToc:[], title, chunks:s.out, foot:s.foot, toc:s.toc, page:s.page, pagesN:0, lang:detectLang(s.out), idx:0, marks:[],
     openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
   state.heads = new Set(state.toc.map(x => x.i));
   const p = await loadProgress(id);
@@ -1131,6 +1172,73 @@ async function openSavedText(id){
   finally{ $("load").disabled = false; }
 }
 
+/* ===== بناء الفهرس من صفحات «فهرس الموضوعات» بالكتاب نفسه (كتب أرشيف وPDF) ===== */
+async function saveToc(id, items){
+  try { localStorage.setItem("abrtoc:" + id, JSON.stringify(items)); } catch(e){}
+  if (sb){
+    const { error } = await sb.from("articles").upsert({ book_id:"toc:" + id, title:"فهرس", blocks:[{ t:"toc", x:JSON.stringify(items) }], updated_at:new Date().toISOString() });
+    if (error) console.warn("Supabase toc:", error.message);
+  }
+}
+async function loadSavedToc(id){
+  try{
+    if (sb){
+      const { data } = await sb.from("articles").select("blocks").eq("book_id", "toc:" + id).maybeSingle();
+      const raw = data && Array.isArray(data.blocks) && data.blocks[0] && data.blocks[0].x;
+      if (raw){ const a = JSON.parse(raw); if (Array.isArray(a) && a.length) return a; }
+    }
+    const a = JSON.parse(localStorage.getItem("abrtoc:" + id)); if (Array.isArray(a) && a.length) return a;
+  }catch(e){}
+  return null;
+}
+const digitsToInt = s => parseInt(s.replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)), 10);
+// أسطر الفهرس: «العنوان ..... 35» (الرقم بآخر السطر) أو «35 العنوان»
+function parseTocLines(lines){
+  const sep = "[\\s.\\u2026\\u00B7·_\\-–—‥:،]";
+  const tail = new RegExp("^(.*?\\S)" + sep + "+([\\d٠-٩۰-۹]{1,4})\\s*$");
+  const head = new RegExp("^([\\d٠-٩۰-۹]{1,4})" + sep + "+(\\S.*)$");
+  const ls = lines.map(l => normalizeChars(l).replace(/\s+/g, " ").trim()).filter(l => l.length >= 4 && !/^[_=\-]{4,}$/.test(l));
+  const nTail = ls.filter(l => tail.test(l)).length, nHead = ls.filter(l => head.test(l)).length;
+  const useTail = nTail >= nHead;
+  const out = [];
+  for (const l of ls){
+    const m = l.match(useTail ? tail : head); if (!m) continue;
+    const num = digitsToInt(useTail ? m[2] : m[1]);
+    const title = (useTail ? m[1] : m[2]).replace(/^[\s.\-–—:،]+|[\s.\-–—:،]+$/g, "").trim();
+    if (!(num >= 1 && num <= 9999)) continue;
+    if ((title.match(/[\u0621-\u064AA-Za-z]/g) || []).length < 3) continue;
+    out.push({ t: title, printed: num });
+  }
+  return out;
+}
+async function buildTocFromPages(){
+  if (!state.id || !(state.kind === "book" || state.kind === "pdf")) return;
+  const from = parseInt($("tbFrom").value, 10), to = parseInt($("tbTo").value, 10);
+  const app = parseInt($("tbApp").value, 10), pr = parseInt($("tbPrinted").value, 10);
+  if (!(from >= 1 && to >= from && to <= state.pagesN)){ say("حدّدي صفحات الفهرس صح: من ص ... إلى ص ... (ضمن عدد صفحات الكتاب).", true); return; }
+  if (to - from > 14){ say("نطاق الفهرس كبير (أقصى 15 صفحة).", true); return; }
+  if (!(app >= 1 && pr >= 1)){ say("اكتبي مطابقة وحدة: صفحة التطبيق = رقم المطبوعة (مثلاً صفحة التطبيق 15 = المطبوعة 3).", true); return; }
+  const offset = app - pr;                                    // مكان العنوان = رقمه المطبوع + offset (من 1)
+  $("tbGo").disabled = true;
+  const bookId = state.id;
+  try{
+    const lines = [];
+    for (let p = from - 1; p <= to - 1; p++){
+      say("عم أقرأ صفحة الفهرس " + (p+1) + "...");
+      await extractPage(p);
+      if (state.id !== bookId) return;
+      (state.cache.get(p) || "").split("\n").forEach(l => lines.push(l));
+    }
+    const toc = parseTocLines(lines).map(e => ({ t:e.t, pg:e.printed + offset - 1, l:0 })).filter(e => e.pg >= 0 && e.pg < state.pagesN);
+    if (toc.length < 3) throw new Error("ما قدرت أفهم الفهرس من هالصفحات (لقيت " + toc.length + " عنوان). جرّبي نطاق ثاني، وتأكدي إنها صفحات الفهرس فعلاً.");
+    state.shToc = toc;
+    await saveToc(bookId, toc);
+    $("tocQ").value = ""; renderToc();
+    say("انبنى الفهرس: " + toc.length + " عنوان. بتلاقيه بزر الفهرس.");
+  }catch(e){ say(e.message, true); }
+  finally{ $("tbGo").disabled = false; }
+}
+
 /* ===== فتح كتاب ===== */
 async function openArchiveBook(){
   const id = parseId($("url").value);
@@ -1142,9 +1250,10 @@ async function openArchiveBook(){
     const imgOnly = true;
     const chunks = Array.from({ length: imagecount }, (_, k) => "⏳ صفحة " + (k+1) + " (لسا ما انقرأت من الصورة)");
     chunks.foot = chunks.map(() => false); chunks.toc = []; chunks.page = chunks.map((_, k) => k); chunks.pagesN = imagecount;
-    Object.assign(state, { id, title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, kind:"book", lang:"ar", idx:0, marks:[],
+    Object.assign(state, { id, shToc:[], title, chunks, foot:chunks.foot||[], toc:chunks.toc||[], page:chunks.page||[], pagesN:chunks.pagesN||0, imgOnly, kind:"book", lang:"ar", idx:0, marks:[],
       openPages:new Set(), imgDone:new Set(), busy:new Map(), cache:new Map(), queue:Promise.resolve() });
     state.heads = new Set(state.toc.map(x => x.i));
+    const svToc = await loadSavedToc(id); if (svToc) state.shToc = svToc;
     const p = await loadProgress(id);
     // الصفحات اللي استخلصناها قبل من الصور (محفوظة بـ Supabase) بتنطبق قبل ما نحدد المكان
     if (sb && imgReady()){
@@ -1203,6 +1312,7 @@ $("wakePlay").checked = wakeWanted;
 if (!navigator.wakeLock){ $("wakePlay").disabled = true; const lab = $("wakePlay").parentElement; if (lab) lab.title = "متصفحك ما بيدعم هالخاصية"; }
 $("wakePlay").onchange = e => { wakeWanted = e.target.checked; try { localStorage.setItem("abr_wake", wakeWanted ? "1" : "0"); } catch(x){} if (!wakeWanted) wakeOff(); else if (state.playing) wakeOn(); };
 $("editBtn").onclick = startEdit;
+$("tbGo").onclick = buildTocFromPages;
 $("cancelEdit").onclick = () => { endEdit(true); say("انلغى التعديل."); };
 $("goBtn").onclick = () => goToNumber();
 $("goStart").onclick = () => goToNumber(1);
